@@ -702,10 +702,18 @@ def render_s9():
 
 
 # ================================================================ SCENE 10
-# 연기가 한 점으로 뭉쳐 검은 방울 → 똑 (처음 장면으로 루프)
-S10_N = 66
-S10_FORM, S10_FALL, S10_HIT = 30, 38, 50
-DROP_TOP, DROP_HIT = 92, 150
+# 마지막: ♻ 위에서 돌던 석유·플라스틱·불이 한 줄로 펴짐. 돌아가는 화살표는 중간에 끊어짐.
+S10_N = 120
+S10_ICON = (12, 16, 20)          # ♻ 꼭짓점에 아이콘이 톡톡 나타남
+S10_GLITCH = 30                  # ♻ 지지직 → 꺼짐
+S10_SLIDE = (40, 54)             # 삼각형 → 한 줄
+S10_ARROW = ((50, 56), (56, 62))
+S10_BURN = 62
+S10_BACK = (70, 90)              # 되돌아가는 화살표 시도
+S10_BREAK = 90
+LINE10 = [(22, 128), (67, 128), (112, 128)]
+RC_X, RC_Y = 67, 128
+DROP_HIT = 128
 
 
 def drop_img():
@@ -722,45 +730,144 @@ def drop_img():
 DROP = drop_img().resize((22, 30), Image.NEAREST)
 
 
+
+
+def s10_recycle_state(f):
+    if f < S10_GLITCH:
+        return 2
+    pat = [2, 0, 2, 1, 0, 2, 0, 0, 1, 0, 0, 1, 0]
+    i = f - S10_GLITCH
+    return pat[i] if i < len(pat) else 0
+
+
+def s10_layout():
+    ic = recycle_icon(72, P["green"])
+    w, h = ic.size
+    tri = [(RC_X - w / 2 + 10, RC_Y + h / 2 - 10), (RC_X, RC_Y - h / 2 + 9),
+           (RC_X + w / 2 - 10, RC_Y + h / 2 - 10)]
+    cy = RC_Y + 3   # ♻ 모양이 가려지지 않게 바깥쪽으로
+    tri = [(RC_X + (x - RC_X) * 1.45, cy + (y - cy) * 1.45) for x, y in tri]
+    return ic, tri
+
+
+def s10_return_pt(u):
+    return (67 + 45 * math.cos(math.pi * u), 146 + 30 * math.sin(math.pi * u))
+
+
 def render_s10():
     r = np.random.default_rng(10)
     blobs = [(r.uniform(-10, 145), r.uniform(-20, 200), r.uniform(14, 26), i % 3)
              for i in range(40)]
-    cx, cy = 67, DROP_TOP
+    ic_on, tri = s10_layout()
+    ic_dim = recycle_icon(72, P["green3"])
+    ic_off = recycle_icon(72, P["green4"])
+    dimg = np.asarray(drop_img()).copy()
+    rim = (dimg[..., :3] == np.array(P["oilhi"])).all(-1) & (dimg[..., 3] > 0)
+    dimg[rim, :3] = P["steel2"]   # 검은 배경에서도 보이게 테두리를 밝게
+    drop_s = Image.fromarray(dimg, "RGBA").resize((16, 22), Image.NEAREST)
+    bottle_s = BOTTLE2.resize((15, 32), Image.NEAREST)
+    fire = Fire(101, -6, 6, 9, rate=3, smoke_rate=0.12, lift=0.6, smoke_max=5, smoke_life=50,
+                smoke_cols=[P["smoke1"], P["smoke2"], P["smoke3"], P["smoke4"]])
+    warm(fire, 20)
+    crumbs = []
     for f in range(S10_N):
-        im = Image.new("RGB", (135, 240), P["black"])
+        fire.step()
+        if f == S10_BURN:
+            fire.burst(0, 4, 70, vx=(-1.6, 1.6), vy=(-4.5, -1.2))
+            fire.rate, fire.smoke_rate, fire.smoke_max, fire.smoke_life = 8, 1.3, 12, 90
+        im = Image.new("RGB", (CW, CH), P["black"])
         d = ImageDraw.Draw(im)
-        k = ease(f / S10_FORM)
-        d.rectangle([0, 0, 135, 240], fill=lerp(P["night"], P["black"], k))
-        if f < S10_FORM + 4:
-            for bx, by, br, ci in blobs:
-                x = bx + (cx - bx) * k
-                y = by + (cy - by) * k
-                rad = br * (1 - k) ** 1.3
-                if rad >= 1:
-                    d.ellipse([x - rad, y - rad, x + rad, y + rad],
-                              fill=[P["smoke3"], P["smoke4"], P["oil"]][ci])
-        if S10_FORM - 6 <= f < S10_HIT:
-            g = ease((f - (S10_FORM - 6)) / 10)
-            dw, dh = max(1, round(22 * g)), max(1, round(30 * g))
-            dimg = DROP.resize((dw, dh), Image.NEAREST)
-            if f >= S10_FALL:
-                t = (f - S10_FALL) / (S10_HIT - S10_FALL)
-                y = DROP_TOP + (DROP_HIT - DROP_TOP) * t * t
+        k = ease(f / 14)
+        d.rectangle([0, 0, CW, CH], fill=lerp(P["night"], P["black"], k))
+        # 앞 장면의 검은 연기가 걷힘
+        for bx, by, br, ci in blobs:
+            rad = br * (1 - k) ** 1.2
+            if rad >= 1:
+                y = by - 30 * k
+                d.ellipse([bx - rad, y - rad, bx + rad, y + rad],
+                          fill=[P["smoke3"], P["smoke4"], P["oil"]][ci])
+        # ♻
+        st = s10_recycle_state(f)
+        fade_in = ease((f - 4) / 10)
+        fade_out = 1 - ease((f - S10_SLIDE[0]) / 14)
+        if fade_in > 0 and fade_out > 0:
+            ic = [ic_off, ic_dim, ic_on][st]
+            if st == 2 and fade_in < 1:
+                ic = ic_dim if fade_in < 0.5 else ic_on
+            if fade_out < 1:
+                ic = ic_off
+            if fade_out > 0.25:
+                paste(im, ic, RC_X - ic.width / 2, RC_Y - ic.height / 2)
+        # 아이콘 위치: ♻ 꼭짓점 → 한 줄
+        m = ease((f - S10_SLIDE[0]) / (S10_SLIDE[1] - S10_SLIDE[0]))
+        pos = [(tx + (lx - tx) * m, ty + (ly - ty) * m) for (tx, ty), (lx, ly) in zip(tri, LINE10)]
+        # 화살표 (한 방향)
+        for (fa, fb), (p0, p1) in zip(S10_ARROW, ((pos[0], pos[1]), (pos[1], pos[2]))):
+            kk = min(1.0, max(0.0, (f - fa) / (fb - fa)))
+            if kk > 0:
+                x0, x1 = p0[0] + 11, p1[0] - 11
+                xe = x0 + (x1 - x0) * kk
+                d.line([x0, p0[1], xe, p0[1]], fill=P["white"], width=2)
+                if kk >= 1:
+                    d.polygon([(x1 + 1, p0[1]), (x1 - 4, p0[1] - 4), (x1 - 4, p0[1] + 4)], fill=P["white"])
+        # 되돌아가는 화살표: 불 → 석유로 돌아가려다 중간에 끊어짐
+        if S10_BACK[0] <= f < S10_BREAK:
+            pg = 0.52 * ease((f - S10_BACK[0]) / (S10_BACK[1] - S10_BACK[0]))
+            flick = f > S10_BREAK - 5 and f % 2
+            if not flick:
+                n = int(pg / 0.02)
+                for i in range(n):
+                    if (i // 2) % 2 == 0:
+                        x, y = s10_return_pt(i * 0.02)
+                        d.rectangle([x, y, x + 1, y + 1], fill=P["steel2"])
+                # 앞으로 나아가는 화살촉
+                (hx, hy), (px, py) = s10_return_pt(pg), s10_return_pt(max(0, pg - 0.03))
+                ang = math.atan2(hy - py, hx - px)
+                pts = [(hx + 4 * math.cos(ang), hy + 4 * math.sin(ang)),
+                       (hx + 4 * math.cos(ang + 2.4), hy + 4 * math.sin(ang + 2.4)),
+                       (hx + 4 * math.cos(ang - 2.4), hy + 4 * math.sin(ang - 2.4))]
+                d.polygon(pts, fill=P["steel2"])
+        if f == S10_BREAK:
+            n = int(0.52 / 0.02)
+            for i in range(n + 2):
+                if (i // 2) % 2 == 0 or i >= n:
+                    x, y = s10_return_pt(min(i, n) * 0.02)
+                    crumbs.append([x, y, r.uniform(-0.4, 0.4), r.uniform(-0.6, 0.2), 0])
+        for c in crumbs:
+            c[0] += c[2]
+            c[1] += c[3]
+            c[3] += 0.12
+            c[4] += 1
+        crumbs = [c for c in crumbs if c[4] < 26]
+        for c in crumbs:
+            col = [P["steel2"], P["smoke1"], P["smoke2"], P["smoke3"]][min(3, c[4] // 7)]
+            d.rectangle([c[0], c[1], c[0] + 1, c[1] + 1], fill=col)
+        # 아이콘
+        for i, ((x, y), t0) in enumerate(zip(pos, S10_ICON)):
+            if f < t0:
+                continue
+            sc = min(1.0, 0.3 + (f - t0) / 4) * (1 + 0.25 * math.sin(min(1, (f - t0) / 5) * math.pi))
+            if i == 0:
+                img = drop_s
+            elif i == 1:
+                img = bottle_s
             else:
-                y = DROP_TOP
-            paste(im, dimg, cx - dw / 2, y - dh / 2)
-        if S10_HIT <= f < S10_HIT + 18:
-            t = (f - S10_HIT) / 18
-            rw, rh = 5 + 34 * t, 2 + 4 * t
-            col = lerp(P["oilhi"], P["black"], t)
-            d.ellipse([cx - rw, DROP_HIT + 7 - rh, cx + rw, DROP_HIT + 7 + rh], outline=col)
-            if t < 0.5:
-                for sx in (-1, 1):
-                    px = cx + sx * (3 + 10 * t)
-                    py = DROP_HIT + 4 - 10 * t + 16 * t * t
-                    d.point([(px, py)], fill=P["oilhi"])
-        yield im
+                img = None
+            if img is not None:
+                w, h = max(1, int(img.width * sc)), max(1, int(img.height * sc))
+                paste(im, img.resize((w, h), Image.NEAREST), x - w / 2, y - h / 2)
+            else:
+                fire.draw_smoke(d, x, y)
+                rect(d, x - 7, y + 9, x + 7, y + 11, P["fire4"])
+                fire.draw_fire(d, x, y)
+        arr = np.asarray(im, np.float32).copy()
+        if st == 2 and 0 < fade_in and f < S10_SLIDE[0]:
+            glow(arr, RC_X, RC_Y, 60, P["green"], 0.4 * fade_in, mix=0.4)
+        if f >= S10_ICON[2]:
+            x, y = pos[2]
+            g = 0.45 + (0.35 if f >= S10_BURN else 0) + 0.05 * math.sin(f * 1.3)
+            glow(arr, x, y, 40 + (25 if f >= S10_BURN else 0), P["glow"], g, mix=0.5)
+        yield Image.fromarray(arr.clip(0, 255).astype(np.uint8))
 
 
 # ================================================================ 공통 (앞부분)
@@ -1664,17 +1771,38 @@ def audio_s9():
 def audio_s10():
     n = int(SR * S10_N / FPS)
     t = np.arange(n) / SR
-    fade = np.clip(1 - t / 1.4, 0, 1) ** 2
-    x = crackle(n, 100, rate=16, vol=0.35, cut=900) * fade
-    x += np.sin(2 * np.pi * 41 * t) * 0.2 * fade
-    th = S10_HIT / FPS
-    L = 3500
-    fr = np.linspace(1500, 480, L)
-    drip = np.sin(2 * np.pi * np.cumsum(fr) / SR) * np.exp(-np.arange(L) / 600) * 0.5
-    for k, g in enumerate((1.0, 0.35, 0.15, 0.06)):
-        place(x, drip * g, th + k * 0.13)
+    x = crackle(n, 100, rate=16, vol=0.3, cut=900) * np.clip(1 - t / 0.6, 0, 1) ** 2
+    # ♻ 웅 → 지지직 → 꺼짐
+    hum = np.sign(np.sin(2 * np.pi * 120 * t)) * 0.05 + lowpass(noise(n, 101), 5000, hp=1500) * 0.08
+    gate = np.zeros(n)
+    for f in range(S10_N):
+        st = s10_recycle_state(f) if f >= 6 else 0
+        i, j = int(f / FPS * SR), int((f + 1) / FPS * SR)
+        gate[i:j] = (1.0 if st == 2 else 0.5 if st == 1 else 0) * (1 if f < S10_SLIDE[0] else 0)
+    x += lowpass(hum * gate, 4000)
+    for k, f0 in enumerate(S10_ICON):
+        place(x, blip(600 + k * 200, 1300 + k * 300, 0.06, 0.28), f0 / FPS)
+    place(x, whoosh(0.4, 102, 0.4), S10_SLIDE[0] / FPS - 0.05)
+    for k, (fa, fb) in enumerate(S10_ARROW):
+        place(x, blip(500 + k * 250, 900 + k * 300, (fb - fa) / FPS, 0.12, "sq"), fa / FPS)
+    tb = S10_BURN / FPS
+    place(x, whoomph(103, dur=1.2, vol=0.9), tb)
+    burn = crackle(n, 104, rate=18, vol=0.32, cut=900)
+    burn[: int(tb * SR)] *= 0.25
+    x += burn
+    # 되돌아가는 화살표: 올라가다… 툭 끊김
+    t0, t1 = S10_BACK[0] / FPS, S10_BREAK / FPS
+    up = blip(380, 720, t1 - t0, 0.0, "sq")
+    nn = len(up)
+    upw = np.sign(np.sin(2 * np.pi * np.cumsum(np.linspace(380, 720, nn)) / SR)) * 0.07
+    place(x, lowpass(upw, 3000), t0)
+    place(x, blip(720, 140, 0.35, 0.18, "sq"), t1)
+    cr = lowpass(noise(int(SR * 0.6), 105), 6000, hp=1500) * np.exp(-np.arange(int(SR * 0.6)) / (SR * 0.15)) * 0.3
+    place(x, cr, t1)
+    drone = np.sin(2 * np.pi * 41 * t) * 0.18 * np.clip((t - tb) / 0.5, 0, 1) * np.clip((n / SR - t) / 0.8, 0, 1)
+    x += drone
+    x *= np.clip((n / SR - t) / 0.4, 0, 1) ** 0.5
     return np.stack([x, x], 1)
-
 
 def blip(f0, f1, dur, vol=0.3, kind="sin"):
     n = int(SR * dur)
@@ -1973,7 +2101,11 @@ def cam_s9(f):
 
 
 def cam_s10(f):
-    return cam8(1.0 + punch(f, [S10_HIT], 0.1, 8), 67, DROP_HIT, shake=punch(f, [S10_HIT], 10, 6))
+    pops = list(S10_ICON)
+    z = 1.0 + 0.12 * ease((f - S10_SLIDE[0]) / 60) + punch(f, pops, 0.04, 5) \
+        + punch(f, [S10_BURN], 0.12, 10) + punch(f, [S10_BREAK], 0.04, 6)
+    return cam8(z, 67, 128, shake=punch(f, [S10_BURN], 18, 10) + punch(f, [S10_BREAK], 6, 6),
+                flash=flash_at(f, [S10_BURN], 0.35))
 
 
 # ================================================================ MAIN
@@ -1992,7 +2124,7 @@ SCENES = [  # (이름, 프레임 수, 렌더러, 카메라, 소리)
     ("7 소각로", S7_N, render_s7, None, audio_s7),
     ("8 굴뚝", S8_N, lambda: (im for im, _ in render_s8()), None, audio_s8),
     ("9 분할", S9_N, lambda: map(up8, render_s9()), cam_s9, audio_s9),
-    ("10 검은 방울", S10_N, lambda: map(up8, render_s10()), cam_s10, audio_s10),
+    ("10 한 줄", S10_N, lambda: map(up8, render_s10()), cam_s10, audio_s10),
 ]
 TRANS = {"1", "2", "3", "4", "5", "6", "7", "8"}   # 이 장면 → 다음 장면은 줌으로 빨려 들어가듯 전환
 TR = 4
