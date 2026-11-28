@@ -1,3 +1,4 @@
 out/*
 !out/recycle_mark.mp4
+!out/cover.png
 __pycache__/
