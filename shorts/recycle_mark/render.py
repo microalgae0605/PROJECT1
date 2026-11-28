@@ -252,12 +252,23 @@ def shake(img, f, f0, dur, amp):
 
 # ================================================================ SCENE 7
 # 재활용 시설 내부: 초록 조명 아래 컨베이어 → 카메라가 병을 따라가면 소각로
-S7_V = 2.2
-S7_X0 = 200
+S7_V = 3.2
+S7_X0 = 250
 S7_BELT_END = 430
-S7_REACH = (S7_BELT_END - 6 - S7_X0) / S7_V
-S7_D = int(S7_REACH + 10)          # 병이 불 속으로 사라지는 프레임
-S7_N = S7_D + 60
+S7_REACH = (S7_BELT_END - 6 - S7_X0) / S7_V   # (시뮬레이션 시간) 병이 끝에 닿는 순간
+S7_SLOW0 = int(S7_REACH) - 2                  # 슬로모션 시작 (출력 프레임)
+S7_SLOW = 3.0
+S7_D = S7_SLOW0 + int((S7_REACH + 10 - S7_SLOW0) * S7_SLOW)   # 병이 불 속으로 사라지는 프레임
+S7_N = S7_D + 48
+
+
+def s7_time(o):
+    """출력 프레임 → 시뮬레이션 시간. 떨어지기 직전 구간만 3배 느리게."""
+    if o < S7_SLOW0:
+        return o
+    if o < S7_D:
+        return S7_SLOW0 + (o - S7_SLOW0) / S7_SLOW
+    return S7_REACH + 10 + (o - S7_D)
 MOUTH = (434, 286, 524, 372)
 LAMP_Y = 170
 
@@ -341,19 +352,20 @@ def render_s7():
                 smoke_max=10, smoke_life=60)
     warm(fire, 40)
     bottles = [S7_X0, S7_X0 - 74, S7_X0 - 148, S7_X0 - 222]
-    for f in range(S7_N):
+    for o in range(S7_N):
+        f = s7_time(o)
         fire.step()
-        if f == S7_D:
+        if o == S7_D:
             fire.burst((x0 + x1) / 2, y0 + 30, 220)
             fire.rate, fire.smoke_rate, fire.lift = 14, 2.0, 1.4
-        if f == S7_D + 25:
+        if o == S7_D + 25:
             fire.rate = 9
         im = base.copy()
         d = ImageDraw.Draw(im)
         # 소각로 내부 + 불
-        d.rectangle(MOUTH, fill=P["fire4"] if f >= S7_D else P["mortar"])
-        d.rectangle([x0, y1 - 14, x1, y1], fill=P["fire3"] if f >= S7_D else P["fire4"])
-        burst = f >= S7_D
+        d.rectangle(MOUTH, fill=P["fire4"] if o >= S7_D else P["mortar"])
+        d.rectangle([x0, y1 - 14, x1, y1], fill=P["fire3"] if o >= S7_D else P["fire4"])
+        burst = o >= S7_D
         if not burst:
             fire.draw_fire(d, clip=(x0, y0, x1 + 1, y1 + 1))
         # 벨트 표면
@@ -389,20 +401,23 @@ def render_s7():
             fire.draw_fire(d)
         arr = np.asarray(im, np.float32).copy()
         # 조명: 초록 램프 → 소각로 주황
-        lamp = s7_lamp(f)
+        lamp = s7_lamp(o)
         if lamp:
             a = (cone * 0.7 > bayer(480, 540)).astype(np.float32) * 0.16
             arr = arr * (1 - a[..., None]) + np.array(P["green"], np.float32) * a[..., None]
-        flick = 0.04 * math.sin(f * 1.7) + 0.03 * math.sin(f * 0.53)
-        if f < S7_D:
-            glow(arr, 480, 330, 150, P["glow"], 0.45 + flick)
+        flick = 0.04 * math.sin(o * 1.7) + 0.03 * math.sin(o * 0.53)
+        slow = ease((o - S7_SLOW0) / 10) if o < S7_D else 0
+        if o < S7_D:
+            glow(arr, 480, 330, 150 + 60 * slow, P["glow"], 0.45 + flick + 0.25 * slow)
+            if slow:
+                tint(arr, P["black"], 0.3 * slow)
         else:
-            k = (f - S7_D) / 25
+            k = (o - S7_D) / 25
             glow(arr, 480, 320, 460 - 120 * ease(k), P["glow"], 1.0 - 0.3 * ease(k) + flick)
             if lamp == 0:
                 tint(arr, P["black"], 0.18)
-        if f in (S7_D, S7_D + 1):
-            tint(arr, P["fire0"], 0.75 if f == S7_D else 0.4)
+        if o in (S7_D, S7_D + 1):
+            tint(arr, P["fire0"], 0.75 if o == S7_D else 0.4)
         im = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
         d = ImageDraw.Draw(im)
         # 램프 갓(빛 위에)
@@ -415,29 +430,35 @@ def render_s7():
         # 카메라: 2배 줌으로 병을 따라감 → 불길이 터지면 뒤로 빠짐
         hx = hero_xy[0] if hero_xy else S7_BELT_END
         cam = min(405, max(0, hx - 50))
-        if f < S7_D:
+        if o < S7_D:
             box = (cam, 162, cam + 135, 402)
+            if slow:   # 슬로모션: 병에 바짝 다가감
+                hy = hero_xy[1] if hero_xy else 300
+                bw, bh = 135 * (1 - 0.4 * slow), 240 * (1 - 0.4 * slow)
+                bx = cam + 67.5 + (hx - cam - 67.5) * slow
+                by = 282 + (hy - 282) * slow
+                box = (bx - bw / 2, by - bh / 2, bx + bw / 2, by + bh / 2)
         else:
-            z = ease((f - S7_D - 3) / 22)
+            z = ease((o - S7_D - 3) / 22)
             cw, chh = 135 + 135 * z, 240 + 240 * z
             cx = cam + 67.5 + (405 - cam - 67.5) * z
             cy = 282 + (240 - 282) * z
             box = (cx - cw / 2, cy - chh / 2, cx + cw / 2, cy + chh / 2)
         frame = im.resize((OW, OH), Image.NEAREST, box=box)
-        yield shake(frame, f, S7_D, 22, 16)
+        yield shake(frame, o, S7_D, 22, 18)
 
 
 # ================================================================ SCENE 8
 # 외부: ♻ 간판 + 굴뚝 → 줌아웃하면 도시의 다른 연기와 섞임
-S8_N = 140
+S8_N = 96
 
 
 def s8_sign(f):
     """간판 상태: 2=켜짐, 1=희미, 0=꺼짐. 소리와 공유."""
-    if f < 30:
+    if f < 14:
         return 2
     pat = [2, 0, 2, 2, 1, 0, 0, 2, 0, 1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
-    i = (f - 30) // 3
+    i = (f - 14) // 2
     return pat[i] if i < len(pat) else 0
 
 
@@ -512,8 +533,8 @@ def render_s8():
     facs = [Fire(82 + i, fx + 63, fx + 71, 610, rate=0, smoke_rate=1.0, lift=1.1, smoke_max=18,
                  smoke_life=260, smoke_cols=[P["smoke2"], P["smoke3"], P["smoke3"], P["smoke4"]])
             for i, fx in enumerate((40, 440))]
-    cars = [dict(x=-40, v=1.6, y=834, c=P["car"]), dict(x=300, v=1.2, y=834, c=P["car3"]),
-            dict(x=560, v=-1.4, y=856, c=P["car2"])]
+    cars = [dict(x=-40, v=3.2, y=834, c=P["car"]), dict(x=260, v=2.4, y=834, c=P["car3"]),
+            dict(x=560, v=-2.8, y=856, c=P["car2"])]
     exh = Fire(85, 0, 1, 840, rate=0, smoke_rate=0, smoke_max=7, smoke_life=90)
     for fire in [stack] + facs:
         warm(fire, 240)
@@ -570,7 +591,7 @@ def render_s8():
             glow(arr, 272, 654, 45, P["green"], 0.3, mix=0.4)
         im = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
         # 카메라: 간판·굴뚝 클로즈업 → 전체
-        z = ease((f - 30) / 95)
+        z = ease((f - 8) / 70)
         cw = 270 + 270 * z
         ch = cw * 16 / 9
         cx = 292 + (270 - 292) * z
@@ -582,9 +603,9 @@ def render_s8():
 # ================================================================ SCENE 9
 # 화면 분할(위: 석유 / 아래: 플라스틱 병). 같은 불, 같은 연기.
 # 135x240 캔버스 → 8배 확대 (물체가 크게 보이도록)
-S9_N = 165
-S9_IGN = 24
-S9_MELT = (S9_IGN, S9_IGN + 70)
+S9_N = 120
+S9_IGN = 12
+S9_MELT = (S9_IGN, S9_IGN + 45)
 PW, PH = 135, 120          # 패널 하나
 TX, TY = 67, 96            # 쟁반 중심
 
@@ -661,10 +682,10 @@ def render_s9():
         bot = s9_panel(f, True, fire)
         arr = np.concatenate([top, bot], axis=0)
         # 검은 연기가 위에서부터 화면을 덮음
-        if f > 95:
+        if f > 68:
             im = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
             d = ImageDraw.Draw(im)
-            k = ease((f - 95) / (S9_N - 95))
+            k = ease((f - 68) / (S9_N - 68))
             r = np.random.default_rng(99)
             for i in range(36):
                 x = r.uniform(-10, 145)
@@ -674,7 +695,7 @@ def render_s9():
                           fill=[P["smoke3"], P["smoke4"], P["oil"]][i % 3])
             arr = np.asarray(im, np.float32).copy()
         # 가운데 경계선: 연기가 합쳐질 무렵 사라짐
-        div = 1 - ease((f - 105) / 25)
+        div = 1 - ease((f - 76) / 20)
         if div > 0:
             arr[PH, :] = np.array(lerp(P["night"], P["steel2"], div), np.float32)
         yield Image.fromarray(arr.clip(0, 255).astype(np.uint8))
@@ -682,8 +703,8 @@ def render_s9():
 
 # ================================================================ SCENE 10
 # 연기가 한 점으로 뭉쳐 검은 방울 → 똑 (처음 장면으로 루프)
-S10_N = 96
-S10_FORM, S10_FALL, S10_HIT = 44, 58, 74
+S10_N = 66
+S10_FORM, S10_FALL, S10_HIT = 30, 38, 50
 DROP_TOP, DROP_HIT = 92, 150
 
 
@@ -883,8 +904,8 @@ def sparkles(d, f, pts, f0=0):
 
 # ================================================================ SCENE 0
 # 검은 화면, 석유 방울 하나가 떨어짐 → 떨어진 곳이 땅속 유전
-S0_N = 72
-S0_HOLD, S0_HIT = 26, 42
+S0_N = 30
+S0_HIT = 10
 S0_POOL_Y = 172
 
 
@@ -893,24 +914,24 @@ def render_s0():
     cx = 67
     for f in range(S0_N):
         arr = np.zeros((CH, CW, 3), np.float32) + np.array(P["black"], np.float32)
-        if f >= S0_HIT + 4:
-            k = ease((f - S0_HIT - 4) / 24)
+        if f > S0_HIT:
+            k = ease((f - S0_HIT - 1) / 12)
             m = (bayer(CH, CW) < k)[..., None]
             arr = np.where(m, under, arr)
         im = Image.fromarray(arr.astype(np.uint8))
         d = ImageDraw.Draw(im)
         if f < S0_HIT:
-            g = ease(f / 10)
-            dw, dh = max(1, round(22 * g)), max(1, round(30 * g))
-            if f >= S0_HOLD:
-                t = (f - S0_HOLD) / (S0_HIT - S0_HOLD)
-                y = DROP_TOP + (S0_POOL_Y - 8 - DROP_TOP) * t * t
-            else:
-                y = DROP_TOP
+            t = f / S0_HIT
+            y = 40 + (S0_POOL_Y - 8 - 40) * t * t
+            dw, dh = 22 - int(5 * t), 30 + int(12 * t)   # 빨라질수록 길쭉하게
             paste(im, DROP.resize((dw, dh), Image.NEAREST), cx - dw / 2, y - dh / 2)
-        elif f < S0_HIT + 22:
-            t = (f - S0_HIT) / 22
-            rw, rh = 5 + 40 * t, 2 + 5 * t
+            if t > 0.3:
+                for k in range(1, 4):
+                    yy = y - dh / 2 - k * 7
+                    d.line([cx, yy, cx, yy - 3], fill=P["oilhi"])
+        elif f < S0_HIT + 18:
+            t = (f - S0_HIT) / 18
+            rw, rh = 5 + 44 * t, 2 + 6 * t
             d.ellipse([cx - rw, S0_POOL_Y - rh, cx + rw, S0_POOL_Y + rh],
                       outline=lerp(P["oilhi2"], P["oilhi"], t))
         yield im
@@ -918,7 +939,8 @@ def render_s0():
 
 # ================================================================ SCENE 1
 # 땅속 유전 → 파이프로 석유가 올라감 → 카메라 위로 → 노을 속 펌프잭
-S1_N = 105
+S1_N = 60
+S1_RISE = 30
 S1_SURF = 150
 
 
@@ -965,7 +987,7 @@ def s1_world():
 
 def draw_pumpjack(d, f):
     col, col2 = C("#1a1420"), C("#2c2434")
-    a = 0.2 * math.sin(f * 2 * math.pi / 45)
+    a = 0.2 * math.sin(f * 2 * math.pi / 30)
     px, py = 94, 108
     # A자 받침
     d.line([84, S1_SURF, px, py], fill=col, width=3)
@@ -981,7 +1003,7 @@ def draw_pumpjack(d, f):
     d.line([lx - 2, ly + 9, 60, S1_SURF - 10], fill=col2, width=1)
     # 크랭크 + 평형추
     cx, cy = 118, 132
-    ca = f * 2 * math.pi / 45
+    ca = f * 2 * math.pi / 30
     kx, ky = cx + 8 * math.cos(ca), cy + 8 * math.sin(ca)
     d.line([kx, ky, rx, ry], fill=col, width=2)
     d.ellipse([kx - 6, ky - 6, kx + 6, ky + 6], fill=col)
@@ -993,13 +1015,25 @@ def s1_view(f, world):
     im = world.copy()
     d = ImageDraw.Draw(im)
     py = 240 + S0_POOL_Y - 10
-    k = ease(f / 70)
+    k = min(1.0, (f / S1_RISE) ** 1.6)
     top = py - (py - S1_SURF) * k
     rect(d, 59, top, 62, py, P["oil"])
-    for y in range(int(py) - ((f * 3) % 12), int(top), -12):
-        d.line([60, y, 60, y - 3], fill=P["oilhi"])
+    for y in range(int(py) - ((f * 7) % 12), int(top), -12):
+        d.line([60, y, 60, y - 4], fill=P["oilhi"])
     draw_pumpjack(d, f)
-    cam = 240 * (1 - ease((f - 16) / 62))
+    # 지상으로 솟구치는 석유
+    if f >= S1_RISE:
+        r = np.random.default_rng(17)
+        for i in range(18):
+            vx, vy = r.uniform(-1.6, 1.6), r.uniform(-4.5, -2.2)
+            age = (f - S1_RISE - i * 0.7) % 16
+            if f - S1_RISE - i * 0.7 < 0:
+                continue
+            x = 60 + vx * age
+            y = S1_SURF - 10 + vy * age + 0.28 * age * age
+            if y < S1_SURF:
+                rect(d, x, y, x + 1, y + 1, P["oil"] if i % 3 else P["oilhi"])
+    cam = min(240, max(0, top - 150))
     return im.crop((0, int(cam), CW, int(cam) + CH))
 
 
@@ -1011,7 +1045,7 @@ def render_s1():
 
 # ================================================================ SCENE 2
 # 정유공장: 검은 석유가 들어가고 하얀 플라스틱 알갱이가 쏟아져 나옴
-S2_N = 96
+S2_N = 48
 
 
 def s2_static():
@@ -1077,15 +1111,15 @@ def render_s2():
             on = (f // 6 + i) % 3 == 0
             d.point([(x, 164)], fill=P["green"] if on else P["steel"])
         # 알갱이
-        if f > 14:
-            for _ in range(4):
+        if f > 3:
+            for _ in range(6):
                 pellets.append([104 + r.uniform(-2, 2), 188, r.uniform(-0.4, 0.6), r.uniform(0, 0.6)])
         for p in pellets:
             p[0] += p[2]
             p[1] += p[3]
             p[3] += 0.35
         pellets = [p for p in pellets if p[1] < 200]
-        k = ease((f - 20) / 70)
+        k = ease((f - 4) / 40)
         if k > 0:
             pw, ph = 4 + 20 * k, 1 + 9 * k
             d.ellipse([108 - pw, 201 - ph, 108 + pw, 201 + ph], fill=P["bottle2"])
@@ -1102,19 +1136,21 @@ def render_s2():
 
 # ================================================================ SCENE 3
 # 성형 공장: 알갱이 → 병, 컵, 배달용기, 비닐이 뽁뽁 (점점 빨라짐). 마지막이 우리 병.
-S3_N = 96
-S3_V = 2.4
+S3_N = 72
+S3_V = 3.2
+S3_HERO = 52
+S3_FREEZE = 58
 
 
 def s3_spawns():
-    out, t, i = [], 6, 0
+    out, t, i = [], 4, 0
     kinds = ["bottle_r", "cup", "box", "bag", "bottle_b", "cup", "bag", "box", "bottle_y",
              "cup", "box", "bag", "bottle_r", "box", "cup", "bag", "bottle_b", "box"]
-    while t < 70:
+    while t < 48:
         out.append((int(t), kinds[i % len(kinds)]))
-        t += max(3.2, 11 - i * 0.9)
+        t += max(2.4, 8 - i * 0.75)
         i += 1
-    out.append((74, "hero"))
+    out.append((S3_HERO, "hero"))
     return out
 
 
@@ -1159,6 +1195,8 @@ def render_s3():
     r = np.random.default_rng(31)
     falling = []
     for f in range(S3_N):
+        # 우리 병이 나오면 시간이 멈춘 듯 느려짐 (주인공 소개)
+        ft = f if f < S3_FREEZE else S3_FREEZE + (f - S3_FREEZE) * 0.1
         im = base.copy()
         d = ImageDraw.Draw(im)
         # 호퍼로 떨어지는 알갱이
@@ -1175,34 +1213,43 @@ def render_s3():
             w = int(rr.integers(4, 22))
             d.line([16, y, 16 + w, y], fill=P["green"])
         # 프레스: 생산 직전 꽝
-        last = max([s for s, _ in S3_SPAWNS if s <= f + 2] or [-99])
-        k = f - (last - 2)
+        last = max([s for s, _ in S3_SPAWNS if s <= ft + 2] or [-99])
+        k = ft - (last - 2)
         press = 34 if 0 <= k < 3 else 22 + min(12, max(0, k - 3) * 2) if k >= 0 else 22
         press = min(press, 34)
         rect(d, 64, 100, 78, 100 + press, P["steel2"])
         rect(d, 62, 100 + press, 80, 104 + press, P["steel"])
         # 벨트
-        sh = int(f * S3_V) % 8
+        sh = int(ft * S3_V) % 8
         rect(d, 60, 156, CW, 158, P["belt"])
         for x in range(60 - 8 + sh, CW, 8):
             d.line([max(60, x), 157, max(60, x + 3), 157], fill=P["belt2"])
         # 제품
         for s, kind in S3_SPAWNS:
-            if f < s:
+            if ft < s:
                 continue
             img = product_img(kind)
-            age = f - s
+            age = ft - s
             x = 64 + age * S3_V
             hop = -8 * math.sin(min(1, age / 6) * math.pi) if age < 6 else 0
             paste(im, img, x, 156 - img.height + hop)
-            if kind == "hero" and age > 2:
-                sparkles(d, f, [(x - 3, 126), (x + 15, 132), (x + 10, 120)], s)
+            if kind == "hero":
+                hero = (x, 156 - img.height + hop)
+        if f >= S3_FREEZE:   # 주변은 어둡게, 우리 병만 밝게
+            arr = np.asarray(im, np.float32).copy()
+            tint(arr, P["black"], 0.45 * ease((f - S3_FREEZE) / 4))
+            im = Image.fromarray(arr.astype(np.uint8))
+            d = ImageDraw.Draw(im)
+            paste(im, BOTTLE2, *hero)
+            hx, hy = hero
+            sparkles(d, f, [(hx - 4, hy + 2), (hx + 16, hy + 8), (hx + 12, hy - 4),
+                            (hx - 2, hy + 20)], S3_FREEZE)
         yield im
 
 
 # ================================================================ SCENE 4
 # 방: 창밖은 낮↔밤이 빠르게 반복, 플라스틱이 계속 쌓임
-S4_N = 105
+S4_N = 60
 
 
 def s4_items():
@@ -1220,7 +1267,7 @@ def s4_items():
         x = sx + r.uniform(-3, 3) - img.width / 2
         y = sy - h - img.height
         piles[(sx, sy)] = h + img.height * 0.7
-        items.append((6 + i * 3.4, img, x, y))
+        items.append((2 + i * 2.1, img, x, y))
     return items
 
 
@@ -1238,7 +1285,7 @@ def s4_sky(phase):
 
 def render_s4():
     for f in range(S4_N):
-        phase = (f / S4_N * 2.2 + 0.05) % 1
+        phase = (f / S4_N * 3.0 + 0.05) % 1
         night = 0.5 - 0.5 * math.cos(2 * math.pi * phase)
         im = Image.new("RGB", (CW, CH), P["roomwall"])
         d = ImageDraw.Draw(im)
@@ -1296,8 +1343,8 @@ def render_s4():
 
 # ================================================================ SCENE 5
 # 부엌: 병을 헹궈서 ♻ 분리수거함에 쏙. 반짝, 하트.
-S5_N = 105
-S5_TAP_OFF, S5_THROW, S5_LAND = 42, 50, 68
+S5_N = 72
+S5_TAP_OFF, S5_THROW, S5_LAND = 18, 22, 40
 BIN_X, BIN_Y = 102, 205
 
 
@@ -1371,6 +1418,16 @@ def render_s5():
         for p in drops:
             rect(d, p[0], p[1], p[0], p[1] + 1, P["water"] if int(p[1]) % 3 else P["white"])
         bounce = 2 if S5_LAND <= f < S5_LAND + 4 else 0
+        if bx is not None and S5_THROW <= f < S5_LAND:   # 날아가는 궤적에 속도선
+            def pos(tt):
+                return (61 + (BIN_X + 6 - 61) * tt + 6,
+                        156 - 40 * math.sin(tt * math.pi) + (BIN_Y - 46 - 156) * tt + 13)
+            t = (f - S5_THROW) / (S5_LAND - S5_THROW)
+            for kk in range(1, 5):
+                ta, tb = t - 0.06 * kk, t - 0.06 * kk - 0.035
+                if tb > 0:
+                    (xa, ya), (xb, yb) = pos(ta), pos(tb)
+                    d.line([xa, ya, xb, yb], fill=P["white"] if kk < 3 else P["day2"])
         if bx is not None and f < S5_LAND:
             img = BOTTLE2.rotate(ang, resample=Image.NEAREST, expand=True)
             paste(im, img, bx + 6 - img.width / 2, by + 13 - img.height / 2)
@@ -1388,8 +1445,8 @@ def render_s5():
 
 # ================================================================ SCENE 6
 # 초록 수거차가 반짝이는 ♻ 시설로 들어감 (굴뚝은 아직 화면 밖)
-S6_N = 105
-S6_SHUT = 86
+S6_N = 60
+S6_SHUT = 46
 
 
 def draw_truck(im, x, y, f):
@@ -1431,8 +1488,13 @@ def render_s6():
         for x in range(0, CW, 16):
             rect(d, x, 205, x + 8, 206, C("#9a9aa8"))
         # 수거차
-        tx = -52 + f * 1.75
-        draw_truck(im, tx, 146, f)
+        tx = -52 + f * 3.0
+        rr = np.random.default_rng(f)
+        for _ in range(5):   # 속도선
+            ly = rr.uniform(146, 170)
+            lx = tx - rr.uniform(4, 30)
+            d.line([lx, ly, lx - rr.uniform(6, 16), ly], fill=P["white"])
+        draw_truck(im, tx, 146, f * 2)
         # 시설 (트럭 위에 그려서 안으로 들어가는 것처럼)
         fx = 84
         rect(d, fx, 64, CW, 172, P["facade"])
@@ -1442,7 +1504,7 @@ def render_s6():
                 rect(d, wx, wy, wx + 8, wy + 10, C("#6a8ab0"))
         # 입구 (왼쪽 벽면)
         rect(d, fx, 136, fx + 4, 172, C("#2a2e40"))
-        shut = ease((f - S6_SHUT) / 12)
+        shut = min(1.0, max(0.0, (f - S6_SHUT) / 4)) ** 2
         if shut > 0:
             rect(d, fx, 136, fx + 4, 136 + 36 * shut, P["steel2"])
         rect(d, fx - 4, 132, fx + 8, 136, P["green2"])
@@ -1527,12 +1589,18 @@ def audio_s7():
     L = np.zeros(n)
     tD = S7_D / FPS
     # 벨트 소리
-    for t in np.arange(0, tD, 0.2):
+    tS = S7_SLOW0 / FPS
+    for t in np.arange(0, tS, 0.15):
         place(L, lowpass(noise(900, int(t * 100)), 1500) * np.exp(-np.arange(900) / 150) * 0.25, t)
-    # 병이 굴러떨어지는 "통"
-    fall = np.sin(2 * np.pi * np.cumsum(np.linspace(900, 400, 4000)) / SR) * \
-        np.exp(-np.arange(4000) / 900) * 0.25
-    place(L, fall, tD - 0.3)
+    # 슬로모션: 심장 박동 두 번 + 낮게 차오르는 소리
+    for k, tt in enumerate((tS + 0.12, tS + 0.34, tS + 0.82, tS + 1.04)):
+        place(L, blip(70, 38, 0.18, 0.8 if k % 2 == 0 else 0.55), tt)
+    ns = int((tD - tS) * SR)
+    swell = lowpass(noise(ns, 73), 200) * 2.0 * np.linspace(0, 1, ns) ** 2 * 0.5
+    place(L, swell, tS)
+    fall = np.sin(2 * np.pi * np.cumsum(np.linspace(500, 180, int(SR * 0.9))) / SR) * \
+        np.exp(-np.arange(int(SR * 0.9)) / (SR * 0.3)) * 0.18
+    place(L, fall, tS + 0.1)
     # 화염
     m = int(tD * SR)
     pre = crackle(n, 70, rate=4, vol=0.08, cut=500)
@@ -1558,7 +1626,7 @@ def audio_s8():
     for f in range(S8_N):
         st = s8_sign(f)
         i, j = int(f / FPS * SR), int((f + 1) / FPS * SR)
-        if f >= 30 and st:
+        if f >= 14 and st:
             buzz[i:j] = hum[i:j] * (1.0 if st == 2 else 0.5)
     x += lowpass(buzz, 4000)
     x[:2000] *= np.linspace(0, 1, 2000)
@@ -1580,9 +1648,9 @@ def audio_s9():
     s0, s1 = int(S9_MELT[0] / FPS * SR), int(S9_MELT[1] / FPS * SR)
     sizzle[:s0] = 0
     sizzle[s1:] *= np.exp(-np.arange(n - s1) / (SR * 0.3))
-    drone = np.sin(2 * np.pi * 41 * t) * 0.2 * np.clip((t - 3.0) / 2, 0, 1)
+    drone = np.sin(2 * np.pi * 41 * t) * 0.2 * np.clip((t - 2.0) / 1.5, 0, 1)
     # 경계선이 사라지면 좌우가 가운데로 합쳐짐
-    merge = np.clip((t - 105 / FPS) / (25 / FPS), 0, 1)
+    merge = np.clip((t - 76 / FPS) / (20 / FPS), 0, 1)
     side = fireL + who
     Lc = room + side * (1 - 0.5 * merge) + side * 0.5 * merge + drone
     Rc = room + side * (1 - 0.5 * merge) + side * 0.5 * merge + drone + sizzle
@@ -1635,6 +1703,9 @@ def audio_s0():
     n = int(SR * S0_N / FPS)
     x = np.zeros(n)
     th = S0_HIT / FPS
+    place(x, blip(95, 32, 0.6, 0.9), th)            # 쿵 (첫 1초 훅)
+    fallw = lowpass(noise(int(SR * th), 2), 3000, hp=400) * np.linspace(0, 1, int(SR * th)) ** 2 * 0.3
+    place(x, fallw, 0)
     for k, g in enumerate((1.0, 0.35, 0.15, 0.06)):
         place(x, drip() * g, th + k * 0.13)
     t = np.arange(n) / SR
@@ -1650,13 +1721,17 @@ def audio_s1():
     wind = lowpass(noise(n, 12), 500, hp=120) * 2.2 * cam * 0.4
     x = rumble + wind
     r = np.random.default_rng(13)
-    for tt in np.arange(0.1, 2.4, 0.13):  # 석유 꿀렁
-        place(x, blip(r.uniform(140, 220), r.uniform(260, 380), 0.08, 0.18) * (1 - min(1, tt / 2.6)),
-              tt + r.uniform(0, 0.05))
-    for k in range(5):  # 펌프잭 끼익
-        tt = (11.25 + 22.5 * k) / FPS
-        sq = blip(820, 1050, 0.22, 0.07, "sq") + lowpass(noise(int(SR * 0.22), 14 + k), 3000) * 0.05
-        place(x, lowpass(sq, 2500) * min(1, tt / 1.5), tt)
+    rise = S1_RISE / FPS
+    for k, tt in enumerate(np.arange(0.0, rise, 0.07)):  # 석유가 솟구치며 꿀렁 (점점 높게)
+        p = tt / rise
+        place(x, blip(140 + 300 * p, 260 + 500 * p, 0.06, 0.2), tt + r.uniform(0, 0.03))
+    gush = lowpass(noise(int(SR * 1.0), 15), 900) * 2.5 * np.exp(-np.arange(int(SR * 1.0)) / (SR * 0.35))
+    place(x, gush * 0.6, rise)
+    place(x, blip(110, 50, 0.3, 0.6), rise)
+    for k in range(3):  # 펌프잭 끼익
+        tt = (S1_RISE + 6 + 15 * k) / FPS
+        sq = blip(820, 1050, 0.18, 0.07, "sq") + lowpass(noise(int(SR * 0.18), 14 + k), 3000) * 0.05
+        place(x, lowpass(sq, 2500), tt)
     return mono(x)
 
 
@@ -1674,12 +1749,12 @@ def audio_s3():
     for i, (s, kind) in enumerate(S3_SPAWNS):
         tt = s / FPS
         place(x, thump(300 + i, 0.15, 0.35, 220), tt - 2 / FPS)
-        if kind == "hero":
-            place(x, blip(900, 1800, 0.06, 0.3), tt)
-            place(x, tone(2093, 0.25, "sin", vol=0.18), tt + 0.12)
-            place(x, tone(2637, 0.4, "sin", vol=0.18), tt + 0.22)
-        else:
-            place(x, blip(600, 1200 + (i % 4) * 150, 0.05, 0.28), tt)
+        place(x, blip(600, 1200 + (i % 4) * 150, 0.05, 0.28), tt)
+    tf = S3_FREEZE / FPS   # 멈춤 + 반짝 "띠링"
+    place(x, blip(400, 2400, 0.12, 0.25), tf - 0.05)
+    place(x, tone(2093, 0.3, "sin", vol=0.22), tf + 0.02)
+    place(x, tone(2637, 0.5, "sin", vol=0.22), tf + 0.12)
+    place(x, tone(3136, 0.6, "sin", vol=0.16), tf + 0.22)
     return mono(x)
 
 
@@ -1701,7 +1776,8 @@ def audio_s5():
     sw = lowpass(noise(int(SR * 0.5), 52), 2500, hp=600) * np.sin(np.linspace(0, np.pi, int(SR * 0.5))) * 0.25
     place(x, sw, S5_THROW / FPS)
     tl = S5_LAND / FPS
-    place(x, thump(53, 0.2, 0.6, 400), tl)
+    place(x, thump(53, 0.25, 0.9, 400), tl)
+    place(x, blip(130, 50, 0.25, 0.6), tl)
     place(x, blip(500, 380, 0.08, 0.25, "sq"), tl)
     for k, m in enumerate((84, 88, 91, 96)):
         place(x, tone(440 * 2 ** ((m - 69) / 12), 0.35, "sin", vol=0.14), tl + 0.1 + k * 0.07)
@@ -1711,7 +1787,7 @@ def audio_s5():
 def audio_s6():
     n = int(SR * S6_N / FPS)
     t = np.arange(n) / SR
-    tx = -52 + t * FPS * 1.75 + 25
+    tx = -52 + t * FPS * 3.0 + 25
     vis = np.clip((84 - tx) / 20, 0, 1) * np.clip((tx + 20) / 30, 0, 1)
     eng = (lowpass(noise(n, 61), 160) * 2.5 + np.sin(2 * np.pi * 46 * t) * 0.25) * (0.25 + 0.75 * vis) * 0.5
     pan = np.clip(tx / CW, 0, 1)
@@ -1720,9 +1796,10 @@ def audio_s6():
         place(birds, blip(2600, 3400, 0.07, 0.06), tt)
     shut = np.zeros(n)
     st = S6_SHUT / FPS
-    rat = lowpass(noise(int(SR * 0.4), 62), 3000, hp=300) * 0.15 * (np.sin(np.arange(int(SR * 0.4)) / SR * 2 * np.pi * 25) > 0)
+    rat = lowpass(noise(int(SR * 0.13), 62), 3000, hp=300) * 0.2 * (np.sin(np.arange(int(SR * 0.13)) / SR * 2 * np.pi * 40) > 0)
     place(shut, rat, st)
-    place(shut, thump(63, 0.2, 0.4, 300), st + 0.4)
+    place(shut, thump(63, 0.3, 1.0, 300), st + 4 / FPS)
+    place(shut, blip(100, 40, 0.35, 0.7), st + 4 / FPS)
     L = eng * (1.2 - 0.6 * pan) + birds + shut
     R = eng * (0.6 + 0.6 * pan) + birds + shut
     return np.stack([L, R], 1)
@@ -1731,10 +1808,10 @@ def audio_s6():
 MUSIC_VOL = 0.5
 
 
-def music_track(n, t_start, t_mel, t_arp, t_cut):
-    """공장 장면부터 소각로 직전까지 하나로 이어지는 칩튠. t_cut에서 뚝 끊김."""
-    x = np.zeros(n)
-    e = 60 / 150 / 2               # 8분음표
+def music_track(n, t_start, t_hat, t_mel, t_arp, t_cut):
+    """유전 장면부터 소각로 직전까지 하나로 이어지는 칩튠. t_cut에서 레코드가 멈추듯 끊김."""
+    x = np.zeros(n + SR)
+    e = 60 / 150 / 2               # 8분음표 = 0.2초 = 6프레임
     hz = lambda m: 440 * 2 ** ((m - 69) / 12)
     chords = [(48, [60, 64, 67]), (45, [57, 60, 64]), (41, [57, 60, 65]), (43, [59, 62, 67])]
     mel = [72, -1, 76, 79, 76, -1, 72, 74,
@@ -1744,16 +1821,22 @@ def music_track(n, t_start, t_mel, t_arp, t_cut):
     i = 0
     while True:
         t = t_start + i * e
-        if t >= t_cut:
+        if t >= t_cut + 0.7:
             break
         bar = (i // 8) % 4
         root, tri = chords[bar]
-        if i % 4 == 0:
-            place(x, tone(hz(root), e * 1.8, "tri", vol=0.34), t)
-        if i % 8 in (0, 4):
-            place(x, blip(120, 45, 0.12, 0.45), t)
-        hat = lowpass(noise(1400, i), 9000, hp=3500) * np.exp(-np.arange(1400) / 180)
-        place(x, hat * (0.16 if i % 2 else 0.09), t)
+        if i % 2 == 0:
+            place(x, blip(130, 42, 0.12, 0.5), t)                       # 킥 (매 박)
+            place(x, tone(hz(root), e * 0.9, "tri", vol=0.32), t)
+        else:
+            place(x, tone(hz(root + 12), e * 0.6, "tri", vol=0.18), t)  # 옥타브 베이스
+        if t >= t_hat:
+            for k in range(2):
+                hat = lowpass(noise(1000, i * 2 + k), 9000, hp=4000) * np.exp(-np.arange(1000) / 140)
+                place(x, hat * (0.13 if k else 0.08), t + k * e / 2)
+            if i % 4 == 2:
+                sn = lowpass(noise(5000, 900 + i), 5000, hp=900) * np.exp(-np.arange(5000) / 900)
+                place(x, sn * 0.25, t)
         if t >= t_mel:
             m = mel[i % 32]
             if m > 0:
@@ -1763,8 +1846,22 @@ def music_track(n, t_start, t_mel, t_arp, t_cut):
                 note = tri[(i * 2 + k) % 3] + 12
                 place(x, tone(hz(note), e * 0.45, duty=0.125, vol=0.055), t + k * e / 2)
         i += 1
-    x[int(t_cut * SR):] = 0
-    return x * MUSIC_VOL
+    # 레코드 멈춤: 재생 속도가 1 → 0 으로 떨어짐
+    c = int(t_cut * SR)
+    dur = 0.45
+    tt = np.arange(int(SR * dur)) / SR
+    pos = tt - tt ** 2 / (2 * dur)
+    src = x[c:c + int(SR * 0.6)].copy()
+    stop = np.interp(pos * SR, np.arange(len(src)), src) * (1 - tt / dur)
+    x[c:] = 0
+    x[c:c + len(stop)] = stop
+    return x[:n] * MUSIC_VOL
+
+
+def whoosh(dur=0.32, seed=5, vol=0.35):
+    m = int(SR * dur)
+    env = np.concatenate([np.linspace(0, 1, int(m * 0.75)) ** 2, np.linspace(1, 0, m - int(m * 0.75))])
+    return lowpass(noise(m, seed), 4500, hp=700) * env * vol
 
 
 def write_wav(path, st):
@@ -1780,29 +1877,130 @@ def write_wav(path, st):
         w.writeframes(pcm.tobytes())
 
 
+# ================================================================ CAMERA
+# 135x240 캔버스를 8배로 키운 뒤, 그 위에서 줌/펀치/흔들림/플래시/전환을 건다.
+def punch(f, events, amp, dur):
+    v = 0.0
+    for e in events:
+        k = f - e
+        if 0 <= k < dur:
+            v += amp * (1 - k / dur) ** 2
+    return v
+
+
+def apply_cam(hi, z=1.0, cx=None, cy=None, shake=0.0, flash=0.0, seed=0, blur=0.0):
+    cx = OW / 2 if cx is None else cx
+    cy = OH / 2 if cy is None else cy
+
+    def crop(zz):
+        w, h = OW / zz, OH / zz
+        x0 = min(max(cx - w / 2, 0), OW - w)
+        y0 = min(max(cy - h / 2, 0), OH - h)
+        return hi.resize((OW, OH), Image.NEAREST, box=(x0, y0, x0 + w, y0 + h))
+
+    out = crop(z) if z > 1.0001 or cx != OW / 2 or cy != OH / 2 else hi
+    if blur > 0.05:   # 줌 방향 모션블러
+        out = Image.blend(out, crop(z * (1 + 0.07 * blur)), 0.5)
+        out = Image.blend(out, crop(z * (1 + 0.15 * blur)), 0.33)
+    if shake > 0.5:
+        r = np.random.default_rng(seed)
+        out = ImageChops.offset(out, int(r.uniform(-shake, shake)), int(r.uniform(-shake, shake)))
+    if flash > 0:
+        out = Image.blend(out, Image.new("RGB", (OW, OH), (255, 255, 255)), flash)
+    return out
+
+
+def cam8(z=1.0, cx=67.5, cy=120, shake=0.0, flash=0.0):
+    return dict(z=z, cx=cx * SCALE * 2, cy=cy * SCALE * 2, shake=shake, flash=flash)
+
+
+def flash_at(f, events, a=0.55):
+    return max([a if f == e else a * 0.45 if f == e + 1 else 0 for e in events] + [0])
+
+
+def cam_s0(f):
+    return cam8(1 + punch(f, [S0_HIT], 0.15, 10), 67, S0_POOL_Y,
+                shake=punch(f, [S0_HIT], 28, 10), flash=flash_at(f, [S0_HIT], 0.5))
+
+
+def cam_s1(f):
+    return cam8(1.0 + 0.06 * f / S1_N + punch(f, [S1_RISE], 0.08, 10), 67, 150,
+                shake=punch(f, [S1_RISE], 14, 12))
+
+
+def cam_s2(f):
+    return cam8(1.0 + 0.14 * ease(f / S2_N), 100, 185)
+
+
+def cam_s3(f):
+    sp = [s for s, _ in S3_SPAWNS]
+    z = 1.0 + punch(f, sp, 0.05, 5)
+    cx, cy = 67.5, 140
+    if f >= S3_FREEZE:
+        k = ease((f - S3_FREEZE) / 7)
+        hx = 64 + (S3_FREEZE + (f - S3_FREEZE) * 0.1 - S3_HERO) * S3_V + 6
+        z += 1.0 * k
+        cx, cy = 67.5 + (hx - 67.5) * k, 140 + (143 - 140) * k
+    return cam8(z, cx, cy, shake=punch(f, sp, 5, 4), flash=flash_at(f, [S3_FREEZE], 0.35))
+
+
+def cam_s4(f):
+    pops = [t0 for t0, *_ in S4_ITEMS]
+    return cam8(1.0 + 0.3 * ease(f / S4_N) + punch(f, pops, 0.025, 4), 64, 148)
+
+
+def cam_s5(f):
+    if f < S5_THROW:
+        z, cx, cy = 1.35, 62, 166
+    else:
+        k = ease((f - S5_THROW) / 8)
+        z, cx, cy = 1.35 - 0.35 * k, 62 + 6 * k, 166 - 20 * k
+    z += punch(f, [S5_LAND], 0.2, 9)
+    return cam8(z, cx, cy, shake=punch(f, [S5_LAND], 22, 9), flash=flash_at(f, [S5_LAND], 0.4))
+
+
+def cam_s6(f):
+    tx = -52 + f * 3.0
+    k = ease((f - 26) / 16)
+    cx = (tx + 25) * (1 - k) + 105 * k
+    return cam8(1.25 + punch(f, [S6_SHUT + 4], 0.12, 8), cx, 140,
+                shake=punch(f, [S6_SHUT + 4], 26, 9))
+
+
+def cam_s9(f):
+    return cam8(1.0 + 0.05 * f / S9_N + punch(f, [S9_IGN], 0.12, 10), 67.5, 120,
+                shake=punch(f, [S9_IGN], 22, 10), flash=flash_at(f, [S9_IGN], 0.4))
+
+
+def cam_s10(f):
+    return cam8(1.0 + punch(f, [S10_HIT], 0.1, 8), 67, DROP_HIT, shake=punch(f, [S10_HIT], 10, 6))
+
+
 # ================================================================ MAIN
 def up8(im):
     return im.resize((OW, OH), Image.NEAREST)
 
 
-SCENES = [  # (이름, 프레임 수, 렌더러, 소리)
-    ("0 석유 방울", S0_N, lambda: map(up8, render_s0()), audio_s0),
-    ("1 유전/펌프잭", S1_N, lambda: map(up8, render_s1()), audio_s1),
-    ("2 정유공장", S2_N, lambda: map(up8, render_s2()), audio_s2),
-    ("3 성형공장", S3_N, lambda: map(up8, render_s3()), audio_s3),
-    ("4 방", S4_N, lambda: map(up8, render_s4()), audio_s4),
-    ("5 분리수거", S5_N, lambda: map(up8, render_s5()), audio_s5),
-    ("6 수거차", S6_N, lambda: map(up8, render_s6()), audio_s6),
-    ("7 소각로", S7_N, render_s7, audio_s7),
-    ("8 굴뚝", S8_N, lambda: (im for im, _ in render_s8()), audio_s8),
-    ("9 분할", S9_N, lambda: map(up8, render_s9()), audio_s9),
-    ("10 검은 방울", S10_N, lambda: map(up8, render_s10()), audio_s10),
+SCENES = [  # (이름, 프레임 수, 렌더러, 카메라, 소리)
+    ("0 석유 방울", S0_N, lambda: map(up8, render_s0()), cam_s0, audio_s0),
+    ("1 유전/펌프잭", S1_N, lambda: map(up8, render_s1()), cam_s1, audio_s1),
+    ("2 정유공장", S2_N, lambda: map(up8, render_s2()), cam_s2, audio_s2),
+    ("3 성형공장", S3_N, lambda: map(up8, render_s3()), cam_s3, audio_s3),
+    ("4 방", S4_N, lambda: map(up8, render_s4()), cam_s4, audio_s4),
+    ("5 분리수거", S5_N, lambda: map(up8, render_s5()), cam_s5, audio_s5),
+    ("6 수거차", S6_N, lambda: map(up8, render_s6()), cam_s6, audio_s6),
+    ("7 소각로", S7_N, render_s7, None, audio_s7),
+    ("8 굴뚝", S8_N, lambda: (im for im, _ in render_s8()), None, audio_s8),
+    ("9 분할", S9_N, lambda: map(up8, render_s9()), cam_s9, audio_s9),
+    ("10 검은 방울", S10_N, lambda: map(up8, render_s10()), cam_s10, audio_s10),
 ]
+TRANS = {"1", "2", "3", "4", "5", "6", "7", "8"}   # 이 장면 → 다음 장면은 줌으로 빨려 들어가듯 전환
+TR = 4
 
 
 def scene_start(name_prefix):
     t = 0
-    for name, n, _, _ in SCENES:
+    for name, n, *_ in SCENES:
         if name.startswith(name_prefix + " "):
             return t / FPS
         t += n
@@ -1810,20 +2008,43 @@ def scene_start(name_prefix):
 
 
 def frames(only=None):
-    for name, n, rend, _ in SCENES:
-        if only is None or name.split()[0] in only:
-            yield from rend()
+    for idx, (name, n, rend, cam, _) in enumerate(SCENES):
+        key = name.split()[0]
+        if only is not None and key not in only:
+            continue
+        tin = idx > 0 and SCENES[idx - 1][0].split()[0] in TRANS
+        tout = key in TRANS
+        for f, hi in enumerate(rend()):
+            c = cam(f) if cam else {}
+            z, blur = c.get("z", 1.0), 0.0
+            if tout and f >= n - TR:
+                k = (f - (n - TR) + 1) / TR
+                z *= 1 + 0.5 * k * k
+                blur = k
+            if tin and f < TR:
+                k = 1 - f / TR
+                z *= 1 + 0.5 * k * k
+                blur = k
+            yield apply_cam(hi, z, c.get("cx"), c.get("cy"), c.get("shake", 0), c.get("flash", 0),
+                            seed=idx * 1000 + f, blur=blur)
 
 
 def total_frames():
-    return sum(n for _, n, _, _ in SCENES)
+    return sum(sc[1] for sc in SCENES)
 
 
 def build_audio():
-    st = np.concatenate([aud()[: int(SR * n / FPS)] for _, n, _, aud in SCENES])
-    music = music_track(len(st), scene_start("2"), scene_start("4"), scene_start("5"),
-                        scene_start("7") + S7_D / FPS)
+    st = np.concatenate([sc[4]()[: int(SR * sc[1] / FPS)] for sc in SCENES])
+    music = music_track(len(st), scene_start("1"), scene_start("2"), scene_start("3"),
+                        scene_start("5"), scene_start("7") + S7_SLOW0 / FPS)
     st += music[:, None]
+    t = 0
+    for name, n, *_ in SCENES:
+        t += n
+        if name.split()[0] in TRANS:
+            w = whoosh(seed=n)
+            i = int((t / FPS - 0.24) * SR)
+            st[i:i + len(w)] += w[:, None][: len(st) - i]
     return st
 
 
