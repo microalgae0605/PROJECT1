@@ -21,56 +21,55 @@ FONT_PX = os.path.join(HERE, "fonts", "Galmuri11-Bold.ttf")
 CW, CH = 135, 240
 OW, OH = 1080, 1920
 
-G = dict(  # 앨지닥터 색
-    out=C("#2c6430"), body=C("#8fd06a"), light=C("#c8ee9c"), shade=C("#6cb04d"),
-    eye=C("#1b261b"), coat=C("#f3f5f8"), coat2=C("#c9d1dc"), coatk=C("#7f8b9e"),
+G = dict(  # 앨지닥터 색 (참고 캐릭터 시트 기준)
+    out=C("#5e9442"), body=C("#b4d98a"), light=C("#d6eeaf"), light2=C("#c6e59c"),
+    shade=C("#9cc670"), spot=C("#6caa4a"), eye=C("#111511"), mouth=C("#1d2a1a"),
 )
 
 
 # ---------------------------------------------------------------- 캐릭터
-def algae_doctor():
-    """초록 앨지닥터 (흰 가운). 34x34 RGBA."""
-    im = Image.new("RGBA", (34, 34), (0, 0, 0, 0))
+def algae_char():
+    """초록 앨지닥터: 동그란 몸, 점박이, 큰 반짝 눈, 작은 미소, 짧은 팔다리. 44x40 RGBA."""
+    im = Image.new("RGBA", (44, 40), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    o = G["out"] + (255,)
-    # 팔
-    for x0 in (1, 28):
-        d.rounded_rectangle([x0, 19, x0 + 4, 26], 2, fill=o)
-        d.rounded_rectangle([x0 + 1, 20, x0 + 3, 25], 1, fill=G["body"] + (255,))
-    # 몸 (둥근 찹쌀떡)
-    d.ellipse([3, 0, 30, 29], fill=o)
-    d.ellipse([4, 1, 29, 28], fill=G["body"] + (255,))
-    # 윗부분 밝은 띠
-    d.line([10, 4, 23, 4], fill=G["light"] + (255,))
-    d.line([8, 5, 25, 5], fill=G["light"] + (255,))
-    d.point([(7, 6), (26, 6)], fill=G["light"] + (255,))
-    # 아래쪽 얼룩
-    for x, y in ((7, 14), (9, 17), (25, 13), (23, 16), (26, 18), (6, 18)):
-        d.point([(x, y)], fill=G["shade"] + (255,))
-    # 눈, 눈썹, 입
-    for ex in (11, 20):
-        d.rectangle([ex, 12, ex + 1, 13], fill=G["eye"] + (255,))
-        d.line([ex - 1, 10, ex + 1, 10], fill=G["shade"] + (255,))
-    d.line([15, 16, 16, 16], fill=G["out"] + (255,))
-    d.point([(14, 15), (17, 15)], fill=G["shade"] + (255,))
-    # 가운
-    d.polygon([(6, 19), (27, 19), (29, 30), (4, 30)], fill=G["coatk"] + (255,))
-    d.polygon([(7, 20), (26, 20), (28, 29), (5, 29)], fill=G["coat"] + (255,))
-    d.line([5, 28, 28, 28], fill=G["coat2"] + (255,))
-    d.line([12, 20, 16, 25], fill=G["coatk"] + (255,))
-    d.line([21, 20, 17, 25], fill=G["coatk"] + (255,))
-    d.line([16, 25, 16, 29], fill=G["coatk"] + (255,))
-    d.line([20, 25, 24, 25], fill=G["coatk"] + (255,))
-    d.line([9, 23, 9, 26], fill=G["coat2"] + (255,))     # 청진기 느낌
-    d.point([(9, 27)], fill=G["coatk"] + (255,))
-    # 몸에서 흘러내린 초록 방울
-    for x, y0, y1 in ((7, 19, 22), (14, 19, 21), (24, 19, 23)):
-        d.rectangle([x, y0, x + 1, y1], fill=G["body"] + (255,))
-        d.point([(x, y1 + 1), (x + 1, y1 + 1)], fill=G["out"] + (255,))
-    # 발
-    for fx in (9, 19):
-        d.rounded_rectangle([fx, 29, fx + 5, 33], 2, fill=o)
-        d.rectangle([fx + 1, 30, fx + 4, 31], fill=G["shade"] + (255,))
+    o, b = G["out"] + (255,), G["body"] + (255,)
+    X = 2   # 몸 x 오프셋
+    # 다리 (몸 뒤)
+    for lx in (13 + X, 22 + X):
+        d.rounded_rectangle([lx, 27, lx + 5, 38], 2, fill=o)
+        d.rounded_rectangle([lx + 1, 27, lx + 4, 37], 2, fill=b)
+        d.line([lx + 1, 36, lx + 4, 36], fill=G["shade"] + (255,))
+    # 팔: 몸 옆에서 아래 바깥쪽으로 늘어진 작은 캡슐
+    for (x0, y0), (x1, y1) in (((7 + X, 16), (3, 24)), ((32 + X, 16), (36 + 2 * X, 24))):
+        d.line([x0, y0, x1, y1], fill=o, width=6)
+        d.ellipse([x1 - 3, y1 - 3, x1 + 3, y1 + 3], fill=o)
+        d.line([x0, y0, x1, y1], fill=b, width=4)
+        d.ellipse([x1 - 2, y1 - 2, x1 + 2, y1 + 2], fill=b)
+    # 몸
+    d.ellipse([4 + X, 0, 35 + X, 31], fill=o)
+    d.ellipse([5 + X, 1, 34 + X, 30], fill=b)
+    d.chord([5 + X, 1, 34 + X, 30], 20, 160, fill=G["shade"] + (255,))
+    d.ellipse([6 + X, 2, 33 + X, 27], fill=b)
+    d.ellipse([10 + X, 3, 27 + X, 13], fill=G["light2"] + (255,))
+    d.ellipse([13 + X, 4, 23 + X, 9], fill=G["light"] + (255,))
+    # 점박이
+    for x, y, r in ((10, 6, 1), (14, 4, 0), (8, 19, 1), (12, 21, 0), (16, 23, 1), (21, 22, 0),
+                    (25, 24, 1), (29, 19, 1), (27, 21, 0), (31, 16, 0), (19, 26, 0), (11, 24, 0),
+                    (24, 18, 0), (30, 9, 0)):
+        x += X
+        if r:
+            d.rectangle([x, y, x + 1, y + 1], fill=G["spot"] + (255,))
+        else:
+            d.point([(x, y)], fill=G["spot"] + (255,))
+    # 큰 눈 + 반짝
+    for ex in (11 + X, 23 + X):
+        d.rectangle([ex + 1, 11, ex + 4, 16], fill=G["eye"] + (255,))
+        d.rectangle([ex, 12, ex + 5, 15], fill=G["eye"] + (255,))
+        d.rectangle([ex + 1, 12, ex + 2, 13], fill=(255, 255, 255, 255))
+        d.point([(ex + 4, 15)], fill=(70, 78, 70, 255))
+    # 미소
+    d.point([(18 + X, 16), (21 + X, 16)], fill=G["mouth"] + (255,))
+    d.line([19 + X, 17, 20 + X, 17], fill=G["mouth"] + (255,))
     return im
 
 
@@ -168,8 +167,8 @@ def background():
     paste(im, hero, belt_end - 12, belt_y - hero.height + 2)
     R.sparkles(d, 3, [(hx - 9, hy - 10), (hx + 7, hy - 14), (hx - 2, hy - 20)])
     # 앨지닥터 + 말풍선
-    doc = algae_doctor()
-    paste(im, doc, 40, 196 - 32)
+    ch = algae_char()
+    paste(im, ch, 34, 197 - 39)
     paste(im, question_bubble(), 70, 132)
     return im
 

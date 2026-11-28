@@ -1,4 +1,5 @@
 out/*
 !out/recycle_mark.mp4
 !out/cover.png
+!out/algae_char.png
 __pycache__/
