@@ -603,7 +603,10 @@ def render_s8():
 # ================================================================ SCENE 10
 # 마지막: ♻ 위의 석유·플라스틱·불이 땅속 → 하늘로 한 줄로 펴짐.
 # 땅속 석유는 줄어들고, 하늘에는 CO₂ 분자(O=C=O)가 쌓인다. 땅으로 돌아가는 화살표는 끊어짐.
-S10_N = 150
+S10_N = 166
+S10_FADE = 134                   # 화면이 검게 꺼짐
+S10_DRIP = 140                   # 위에서 석유 방울이 맺힘
+S10_FALL = S10_N - 12            # 떨어지기 시작 → 영상 첫 프레임으로 그대로 이어짐
 S10_ICON = (8, 12, 16)           # ♻ 꼭짓점에 아이콘이 톡톡
 S10_GLITCH = 24                  # ♻ 지지직 → 꺼짐
 S10_REVEAL = (28, 42)            # 땅속 단면이 드러남
@@ -631,6 +634,26 @@ def drop_img():
 
 
 DROP = drop_img().resize((22, 30), Image.NEAREST)
+
+# 떨어지는 방울의 운동: 엔딩에서 12프레임 떨어진 속도/위치가 첫 장면 0프레임과 정확히 이어지도록.
+# 엔딩: 위(DROP_HANG_Y)에서 12프레임 낙하 → 첫 장면: 이어서 6프레임 뒤 유전에 '똑'
+DROP_HANG_Y = 9.5
+_L, _H = 12, 6
+DROP_A = (164 - DROP_HANG_Y) / (0.5 * _L * _L + _L * _H + 0.5 * _H * _H)   # 가속도
+DROP_V0 = _L * DROP_A                                                    # 첫 프레임의 속도
+DROP_Y0 = DROP_HANG_Y + 0.5 * DROP_A * _L * _L                           # 첫 프레임의 위치
+
+
+def draw_falling_drop(im, y, v, cx=67, grow=1.0):
+    d = ImageDraw.Draw(im)
+    s = min(1.0, v / 16.5)
+    dw = max(1, int((22 - 5 * s) * grow))
+    dh = max(1, int((30 + 12 * s) * grow))
+    paste(im, DROP.resize((dw, dh), Image.NEAREST), cx - dw / 2, y - dh / 2)
+    if v > 5:
+        for k in range(1, 4):
+            yy = y - dh / 2 - k * 7
+            d.line([cx, yy, cx, yy - 3], fill=P["oilhi"])
 
 
 
@@ -887,7 +910,23 @@ def render_s10():
             x, y = pos[2]
             g = 0.45 + (0.35 if f >= S10_BURN else 0) + 0.05 * math.sin(f * 1.3)
             glow(arr, x, y, 38 + (22 if f >= S10_BURN else 0), P["glow"], g, mix=0.5)
-        yield Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+        # 끝: 화면이 검게 꺼지고, 위에서 석유 방울이 맺혀 떨어짐 (첫 장면으로 루프)
+        if f >= S10_FADE:
+            k = ease((f - S10_FADE) / 14)
+            m = (bayer(CH, CW) < k)[..., None]
+            arr = np.where(m, np.array(P["black"], np.float32), arr)
+        im = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+        if f >= S10_DRIP:
+            d = ImageDraw.Draw(im)
+            if f < S10_FALL:
+                g = ease((f - S10_DRIP) / 12)
+                y = DROP_HANG_Y - 6 * (1 - g)
+                d.line([67, 0, 67, y - 10], fill=P["oilhi"], width=2)   # 맺히는 물줄기
+                draw_falling_drop(im, y, 0, grow=0.4 + 0.6 * g)
+            else:
+                kf = f - S10_FALL
+                draw_falling_drop(im, DROP_HANG_Y + 0.5 * DROP_A * kf * kf, DROP_A * kf)
+        yield im
 
 
 # ================================================================ 공통 (앞부분)
@@ -1031,8 +1070,8 @@ def sparkles(d, f, pts, f0=0):
 
 # ================================================================ SCENE 0
 # 검은 화면, 석유 방울 하나가 떨어짐 → 떨어진 곳이 땅속 유전
-S0_N = 30
-S0_HIT = 10
+S0_N = 26
+S0_HIT = 6
 S0_POOL_Y = 172
 
 
@@ -1048,14 +1087,8 @@ def render_s0():
         im = Image.fromarray(arr.astype(np.uint8))
         d = ImageDraw.Draw(im)
         if f < S0_HIT:
-            t = f / S0_HIT
-            y = 40 + (S0_POOL_Y - 8 - 40) * t * t
-            dw, dh = 22 - int(5 * t), 30 + int(12 * t)   # 빨라질수록 길쭉하게
-            paste(im, DROP.resize((dw, dh), Image.NEAREST), cx - dw / 2, y - dh / 2)
-            if t > 0.3:
-                for k in range(1, 4):
-                    yy = y - dh / 2 - k * 7
-                    d.line([cx, yy, cx, yy - 3], fill=P["oilhi"])
+            y = DROP_Y0 + DROP_V0 * f + 0.5 * DROP_A * f * f
+            draw_falling_drop(im, y, DROP_V0 + DROP_A * f, cx)
         elif f < S0_HIT + 18:
             t = (f - S0_HIT) / 18
             rw, rh = 5 + 44 * t, 2 + 6 * t
@@ -1801,7 +1834,11 @@ def audio_s10():
     place(x, cr, t1)
     drone = np.sin(2 * np.pi * 41 * t) * 0.2 * np.clip((t - tb) / 0.5, 0, 1)
     x += drone
-    x *= np.clip((n / SR - t) / 0.5, 0, 1) ** 0.5
+    x *= np.clip(1 - (t - S10_FADE / FPS) / 0.5, 0.0, 1.0) ** 0.7   # 화면과 함께 소리도 꺼짐
+    place(x, blip(160, 260, 0.35, 0.18), S10_DRIP / FPS + 0.1)          # 방울이 맺힘
+    nf = int(SR * (n / SR - S10_FALL / FPS))
+    fallw = lowpass(noise(nf, 108), 3000, hp=400) * np.linspace(0, 0.6, nf) ** 2 * 0.3
+    place(x, fallw, S10_FALL / FPS)
     return np.stack([x, x], 1)
 
 def blip(f0, f1, dur, vol=0.3, kind="sin"):
@@ -1832,7 +1869,7 @@ def audio_s0():
     x = np.zeros(n)
     th = S0_HIT / FPS
     place(x, blip(95, 32, 0.6, 0.9), th)            # 쿵 (첫 1초 훅)
-    fallw = lowpass(noise(int(SR * th), 2), 3000, hp=400) * np.linspace(0, 1, int(SR * th)) ** 2 * 0.3
+    fallw = lowpass(noise(int(SR * th), 2), 3000, hp=400) * np.linspace(0.6, 1, int(SR * th)) ** 2 * 0.3
     place(x, fallw, 0)
     for k, g in enumerate((1.0, 0.35, 0.15, 0.06)):
         place(x, drip() * g, th + k * 0.13)
