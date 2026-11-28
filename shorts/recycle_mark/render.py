@@ -15,6 +15,19 @@ import wave
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 
+def _sorted_box(fn):
+    def wrap(self, xy, *a, **k):
+        x0, y0, x1, y1 = xy
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        return fn(self, [x0, y0, x1, y1], *a, **k)
+    return wrap
+
+
+# 애니메이션 중 크기가 0 근처로 줄어드는 도형이 많아서 좌표 순서를 자동으로 맞춤
+ImageDraw.ImageDraw.ellipse = _sorted_box(ImageDraw.ImageDraw.ellipse)
+ImageDraw.ImageDraw.rectangle = _sorted_box(ImageDraw.ImageDraw.rectangle)
+
 W, H, SCALE, FPS = 270, 480, 4, 30
 OW, OH = W * SCALE, H * SCALE
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -160,7 +173,10 @@ class Fire:
             else:
                 n = 0
             for _ in range(int(self.smoke_rate) + n):
-                self.s.append([r.uniform(self.x0 + 3, self.x1 - 3), self.y - 18 * self.lift,
+                lo, hi = self.x0 + 3, self.x1 - 3
+                if hi < lo:
+                    lo = hi = (self.x0 + self.x1) / 2
+                self.s.append([r.uniform(lo, hi), self.y - 18 * self.lift,
                                r.uniform(-0.25, 0.25), -r.uniform(0.6, 1.0) * self.lift,
                                0, self.smoke_life * r.uniform(0.8, 1.2),
                                self.smoke_max * r.uniform(0.7, 1.2), r.uniform(0, 1)])
@@ -726,6 +742,729 @@ def render_s10():
         yield im
 
 
+# ================================================================ 공통 (앞부분)
+# 앞부분 장면은 모두 135x240 캔버스 → 8배 확대.
+CW, CH = 135, 240
+
+P.update(
+    skin=C("#f2c29a"), hair=C("#2a1f1c"), shirt=C("#2fa39a"), shirt2=C("#1f7a73"),
+    pants=C("#2b3150"), shoe=C("#151520"), heart=C("#ff5a7a"),
+    sand=C("#c8945a"), wood=C("#8a5a3a"), wood2=C("#6a4029"), wood3=C("#4a2c1c"),
+    roomwall=C("#5a4a6a"), roomwall2=C("#4c3e5c"), tile=C("#8fa6b8"), tile2=C("#7a92a6"),
+    water=C("#6ac8f5"), day1=C("#7ec8f0"), day2=C("#d8f0f8"), facade=C("#cdd2de"),
+    facade2=C("#a9b0c2"), leaf=C("#3a9a4a"), leaf2=C("#2a7038"), cloud=C("#f4f8fc"),
+    red=C("#e04a3a"), blue=C("#3a7ad2"), yellow=C("#f0c040"), coffee=C("#7a4a2a"),
+)
+
+
+def rect(d, x0, y0, x1, y1, fill):
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    d.rectangle([x0, y0, x1, y1], fill=fill)
+
+
+def vgrad(h, w, stops, steps=2):
+    """세로 그라디언트를 Bayer 디더링으로 계단지게."""
+    yy, _ = grid(h, w)
+    k = np.clip(yy / max(1, h - 1), 0, 1) * (len(stops) - 1)
+    k = np.floor(k * steps + bayer(h, w)) / steps
+    out = np.zeros((h, w, 3), np.float32)
+    for i, c in enumerate(stops):
+        wgt = np.clip(1 - np.abs(k - i), 0, 1)
+        out += wgt[..., None] * np.array(c, np.float32)
+    return out
+
+
+def bottle_sprite(label):
+    k = ("bottle", label)
+    if k not in _cache:
+        a = np.asarray(BOTTLE2).copy()
+        g = (a[..., :3] == np.array(P["green"])).all(-1)
+        a[g, :3] = label
+        _cache[k] = Image.fromarray(a, "RGBA")
+    return _cache[k]
+
+
+CUP = sprite([
+    ".....r..",
+    "....r...",
+    ".wwwwww.",
+    "wwwwwwww",
+    ".bwwwwb.",
+    ".bcccwb.",
+    ".bcccwb.",
+    "..bccb..",
+    "..bccb..",
+    "..bbbb..",
+], {"r": P["red"], "w": P["white"], "b": P["bottle2"], "c": P["coffee"]}).resize((12, 15), Image.NEAREST)
+BOX = sprite([
+    ".bbbbbbbbbb.",
+    "bwwwwwwwwwwb",
+    "kkkkkkkkkkkk",
+    ".kkkkkkkkkk.",
+    ".kkkkkkkkkk.",
+    ".kkkkkkkkkk.",
+    "..kkkkkkkk..",
+], {"b": P["bottle2"], "w": P["bottle"], "k": C("#1c1c24")}).resize((16, 9), Image.NEAREST)
+BAG = sprite([
+    ".ww....ww.",
+    ".w.w..w.w.",
+    ".w..ww..w.",
+    "wwwwwwwwww",
+    "wbwwwwwwbw",
+    "wwwwwwwwww",
+    "wwwwbwwwww",
+    "wwwwwwwwww",
+    "wbwwwwwwbw",
+    "wwwwwwwwww",
+    ".wwwwwwww.",
+], {"w": C("#e8eef2"), "b": C("#b8c4cc")}).resize((14, 15), Image.NEAREST)
+HEART = sprite([
+    ".hh.hh.",
+    "hhhhhhh",
+    "hhhhhhh",
+    ".hhhhh.",
+    "..hhh..",
+    "...h...",
+], {"h": P["heart"]})
+
+PERSON_ROWS = [
+    "...hhhhhh...",
+    "..hhhhhhhh..",
+    "..hhsssssh..",
+    "..hsesssse..",
+    "..hsssssss..",
+    "...ssssss...",
+    ".....ss.....",
+    "...tttttt...",
+    "..tttttttt..",
+    "..tttttttt..",
+    "..tttttttt..",
+    "..tttttttt..",
+    "...pppppp...",
+    "...pp..pp...",
+    "...pp..pp...",
+    "...pp..pp...",
+    "..kkk..kkk..",
+    "..kkk..kkk..",
+]
+_pc = {"h": P["hair"], "s": P["skin"], "e": P["hair"], "t": P["shirt"], "p": P["pants"],
+       "k": P["shoe"]}
+PERSON = sprite(PERSON_ROWS, _pc)
+PERSON_BLINK = sprite([r.replace("e", "s") for r in PERSON_ROWS], _pc)
+
+
+def draw_person(im, x, y, s=1, f=0, rows=18, arms=None):
+    """x,y = 왼쪽 위. arms: [(목표x, 목표y), ...] 오른팔/왼팔 손 위치 (캔버스 좌표)."""
+    spr = PERSON_BLINK if f % 70 in (0, 1, 2) else PERSON
+    spr = spr.crop((0, 0, 12, rows)).resize((12 * s, rows * s), Image.NEAREST)
+    d = ImageDraw.Draw(im)
+    if arms is None:
+        arms = [(x + 1.5 * s, y + 12.5 * s), (x + 10.5 * s, y + 12.5 * s)]
+    shoulders = [(x + 2.5 * s, y + 8 * s), (x + 9.5 * s, y + 8 * s)]
+    paste(im, spr, x, y)
+    for (sx, sy), (hx, hy) in zip(shoulders, arms):
+        d.line([sx, sy, hx, hy], fill=P["shirt2"], width=max(1, int(1.6 * s)))
+        rect(d, hx - s / 2, hy - s / 2, hx + s / 2, hy + s / 2, P["skin"])
+
+
+def star(d, x, y, r, col=None):
+    col = col or P["white"]
+    d.line([x - r, y, x + r, y], fill=col)
+    d.line([x, y - r, x, y + r], fill=col)
+
+
+def sparkles(d, f, pts, f0=0):
+    for i, (x, y) in enumerate(pts):
+        ph = (f - f0 + i * 5) % 16
+        if ph < 10:
+            star(d, x, y, 1 + (ph < 5) + (ph < 2), P["white"] if i % 2 else P["fire1"])
+
+
+# ================================================================ SCENE 0
+# 검은 화면, 석유 방울 하나가 떨어짐 → 떨어진 곳이 땅속 유전
+S0_N = 72
+S0_HOLD, S0_HIT = 26, 42
+S0_POOL_Y = 172
+
+
+def render_s0():
+    under = np.asarray(s1_view(0, s1_world()), np.float32)
+    cx = 67
+    for f in range(S0_N):
+        arr = np.zeros((CH, CW, 3), np.float32) + np.array(P["black"], np.float32)
+        if f >= S0_HIT + 4:
+            k = ease((f - S0_HIT - 4) / 24)
+            m = (bayer(CH, CW) < k)[..., None]
+            arr = np.where(m, under, arr)
+        im = Image.fromarray(arr.astype(np.uint8))
+        d = ImageDraw.Draw(im)
+        if f < S0_HIT:
+            g = ease(f / 10)
+            dw, dh = max(1, round(22 * g)), max(1, round(30 * g))
+            if f >= S0_HOLD:
+                t = (f - S0_HOLD) / (S0_HIT - S0_HOLD)
+                y = DROP_TOP + (S0_POOL_Y - 8 - DROP_TOP) * t * t
+            else:
+                y = DROP_TOP
+            paste(im, DROP.resize((dw, dh), Image.NEAREST), cx - dw / 2, y - dh / 2)
+        elif f < S0_HIT + 22:
+            t = (f - S0_HIT) / 22
+            rw, rh = 5 + 40 * t, 2 + 5 * t
+            d.ellipse([cx - rw, S0_POOL_Y - rh, cx + rw, S0_POOL_Y + rh],
+                      outline=lerp(P["oilhi2"], P["oilhi"], t))
+        yield im
+
+
+# ================================================================ SCENE 1
+# 땅속 유전 → 파이프로 석유가 올라감 → 카메라 위로 → 노을 속 펌프잭
+S1_N = 105
+S1_SURF = 150
+
+
+def s1_world():
+    if "s1w" in _cache:
+        return _cache["s1w"]
+    h = 480
+    arr = np.zeros((h, CW, 3), np.float32)
+    arr[:S1_SURF] = vgrad(S1_SURF, CW, [P["sky1"], P["sky2"], P["sky3"], P["sky4"]], 2)
+    yy, xx = grid(h, CW)
+    bands = [(S1_SURF, C("#a87448")), (172, C("#8a5a3a")), (205, C("#6e4630")),
+             (250, C("#7a5236")), (300, C("#553524")), (350, C("#46301f")), (395, C("#2e2016"))]
+    wav = yy + 3 * np.sin(xx * 0.12 + yy * 0.05) + 2 * (bayer(h, CW) - 0.5)
+    for y0, c in bands:
+        arr[wav >= y0] = c
+    im = Image.fromarray(arr.astype(np.uint8))
+    d = ImageDraw.Draw(im)
+    rng = np.random.default_rng(1)
+    for _ in range(70):
+        x, y = rng.uniform(0, CW), rng.uniform(S1_SURF + 6, 470)
+        r = rng.uniform(1, 3)
+        d.ellipse([x - r, y - r * 0.7, x + r, y + r * 0.7], fill=C("#9a7050") if y < 300 else C("#5e4430"))
+    # 해
+    d.ellipse([92, 104, 116, 128], fill=P["fire1"])
+    d.rectangle([0, S1_SURF - 14, CW, S1_SURF], fill=P["sky4"])
+    # 먼 언덕
+    for x in range(CW):
+        hh = 6 + 4 * math.sin(x * 0.07) + 3 * math.sin(x * 0.19)
+        d.line([x, S1_SURF - hh, x, S1_SURF], fill=C("#7a4a3a"))
+    d.line([0, S1_SURF, CW, S1_SURF], fill=P["sand"])
+    # 유전 (석유 웅덩이)
+    py = 240 + S0_POOL_Y
+    d.ellipse([4, py - 22, 131, py + 20], fill=C("#1e150e"))
+    d.ellipse([8, py - 18, 127, py + 16], fill=P["oil"])
+    d.line([30, py - 10, 52, py - 10], fill=P["oilhi"])
+    d.line([80, py - 4, 92, py - 4], fill=P["oilhi"])
+    # 파이프
+    rect(d, 57, S1_SURF - 4, 64, py - 10, P["steel3"])
+    d.line([58, S1_SURF, 58, py - 10], fill=P["steel"])
+    rect(d, 53, S1_SURF - 10, 68, S1_SURF - 2, P["steel"])
+    _cache["s1w"] = im
+    return im
+
+
+def draw_pumpjack(d, f):
+    col, col2 = C("#1a1420"), C("#2c2434")
+    a = 0.2 * math.sin(f * 2 * math.pi / 45)
+    px, py = 94, 108
+    # A자 받침
+    d.line([84, S1_SURF, px, py], fill=col, width=3)
+    d.line([106, S1_SURF, px, py], fill=col, width=3)
+    rect(d, 74, S1_SURF - 3, 126, S1_SURF, col)
+    # 빔
+    lx, ly = px - 34 * math.cos(a), py + 34 * math.sin(a)
+    rx, ry = px + 22 * math.cos(a), py - 22 * math.sin(a)
+    d.line([lx, ly, rx, ry], fill=col, width=4)
+    # 말머리
+    d.polygon([(lx - 3, ly - 6), (lx + 5, ly - 5), (lx + 4, ly + 8), (lx - 3, ly + 9)], fill=col)
+    # 로드
+    d.line([lx - 2, ly + 9, 60, S1_SURF - 10], fill=col2, width=1)
+    # 크랭크 + 평형추
+    cx, cy = 118, 132
+    ca = f * 2 * math.pi / 45
+    kx, ky = cx + 8 * math.cos(ca), cy + 8 * math.sin(ca)
+    d.line([kx, ky, rx, ry], fill=col, width=2)
+    d.ellipse([kx - 6, ky - 6, kx + 6, ky + 6], fill=col)
+    rect(d, cx - 3, cy, cx + 3, S1_SURF, col)
+    d.ellipse([px - 2, py - 2, px + 2, py + 2], fill=col2)
+
+
+def s1_view(f, world):
+    im = world.copy()
+    d = ImageDraw.Draw(im)
+    py = 240 + S0_POOL_Y - 10
+    k = ease(f / 70)
+    top = py - (py - S1_SURF) * k
+    rect(d, 59, top, 62, py, P["oil"])
+    for y in range(int(py) - ((f * 3) % 12), int(top), -12):
+        d.line([60, y, 60, y - 3], fill=P["oilhi"])
+    draw_pumpjack(d, f)
+    cam = 240 * (1 - ease((f - 16) / 62))
+    return im.crop((0, int(cam), CW, int(cam) + CH))
+
+
+def render_s1():
+    world = s1_world()
+    for f in range(S1_N):
+        yield s1_view(f, world)
+
+
+# ================================================================ SCENE 2
+# 정유공장: 검은 석유가 들어가고 하얀 플라스틱 알갱이가 쏟아져 나옴
+S2_N = 96
+
+
+def s2_static():
+    arr = vgrad(200, CW, [C("#6aa0c8"), C("#a8c4d4"), C("#e0d0b0")], 2)
+    im = Image.new("RGB", (CW, CH), C("#4a4a56"))
+    im.paste(Image.fromarray(arr.astype(np.uint8)), (0, 0))
+    d = ImageDraw.Draw(im)
+    for x in range(-10, CW, 18):
+        d.line([x, 200, x - 12, CH], fill=C("#3e3e4a"))
+    d.line([0, 200, CW, 200], fill=C("#6a6a78"))
+    # 탑들
+    for x0, x1, y0 in ((10, 26, 46), (32, 42, 78), (46, 54, 104)):
+        rect(d, x0, y0, x1, 200, P["steel"])
+        d.line([x0 + 1, y0, x0 + 1, 200], fill=P["steel2"])
+        for y in range(y0 + 10, 200, 18):
+            rect(d, x0 - 2, y, x1 + 2, y + 1, P["steel3"])
+        d.ellipse([x0, y0 - 4, x1, y0 + 4], fill=P["steel2"])
+    # 구형 탱크
+    for x0 in (98,):
+        rect(d, x0 + 4, 130, x0 + 6, 200, P["steel3"])
+        rect(d, x0 + 24, 130, x0 + 26, 200, P["steel3"])
+        d.ellipse([x0, 96, x0 + 30, 132], fill=P["steel2"])
+        d.arc([x0 + 4, 100, x0 + 26, 128], 200, 280, fill=P["white"])
+    # 배관
+    rect(d, 26, 120, 100, 123, P["steel3"])
+    rect(d, 42, 150, 100, 153, P["steel3"])
+    # 플레어 스택
+    rect(d, 126, 30, 128, 200, P["steel3"])
+    # 처리 설비
+    rect(d, 58, 150, 92, 196, P["steel"])
+    rect(d, 58, 150, 92, 152, P["steel2"])
+    rect(d, 62, 158, 88, 170, P["steel3"])
+    # 석유 들어가는 관
+    rect(d, 0, 182, 58, 188, P["steel3"])
+    # 알갱이 나오는 슈트
+    d.polygon([(90, 176), (96, 172), (108, 186), (102, 190)], fill=P["steel2"])
+    return im
+
+
+def render_s2():
+    base = s2_static()
+    flare = Fire(21, 125, 129, 30, rate=3, smoke_rate=0.3, lift=0.6, smoke_max=5, smoke_life=50)
+    steam = Fire(22, 12, 24, 44, rate=0, smoke_rate=0.5, lift=0.5, smoke_max=8, smoke_life=70,
+                 smoke_cols=[P["cloud"], P["day2"], C("#c8d4dc"), C("#b0bcc8")])
+    warm(flare, 30)
+    warm(steam, 80)
+    r = np.random.default_rng(23)
+    pellets = []
+    for f in range(S2_N):
+        flare.step()
+        steam.step()
+        im = base.copy()
+        d = ImageDraw.Draw(im)
+        steam.draw_smoke(d)
+        flare.draw_smoke(d)
+        flare.draw_fire(d)
+        # 들어가는 석유
+        rect(d, 0, 184, 57, 186, P["oil"])
+        for x in range((f * 2) % 10 - 10, 57, 10):
+            d.line([x, 185, x + 3, 185], fill=P["oilhi"])
+        # 램프
+        for i, x in enumerate((65, 72, 79)):
+            on = (f // 6 + i) % 3 == 0
+            d.point([(x, 164)], fill=P["green"] if on else P["steel"])
+        # 알갱이
+        if f > 14:
+            for _ in range(4):
+                pellets.append([104 + r.uniform(-2, 2), 188, r.uniform(-0.4, 0.6), r.uniform(0, 0.6)])
+        for p in pellets:
+            p[0] += p[2]
+            p[1] += p[3]
+            p[3] += 0.35
+        pellets = [p for p in pellets if p[1] < 200]
+        k = ease((f - 20) / 70)
+        if k > 0:
+            pw, ph = 4 + 20 * k, 1 + 9 * k
+            d.ellipse([108 - pw, 201 - ph, 108 + pw, 201 + ph], fill=P["bottle2"])
+            d.ellipse([108 - pw + 2, 201 - ph + 1, 108 + pw - 2, 201 + ph - 2], fill=P["white"])
+            rr = np.random.default_rng(5)
+            for _ in range(int(20 * k)):
+                x = 108 + rr.uniform(-pw + 3, pw - 3)
+                y = 201 - rr.uniform(0, ph - 1)
+                d.point([(x, y)], fill=P["bottle2"])
+        for p in pellets:
+            d.point([(p[0], p[1])], fill=P["white"])
+        yield im
+
+
+# ================================================================ SCENE 3
+# 성형 공장: 알갱이 → 병, 컵, 배달용기, 비닐이 뽁뽁 (점점 빨라짐). 마지막이 우리 병.
+S3_N = 96
+S3_V = 2.4
+
+
+def s3_spawns():
+    out, t, i = [], 6, 0
+    kinds = ["bottle_r", "cup", "box", "bag", "bottle_b", "cup", "bag", "box", "bottle_y",
+             "cup", "box", "bag", "bottle_r", "box", "cup", "bag", "bottle_b", "box"]
+    while t < 70:
+        out.append((int(t), kinds[i % len(kinds)]))
+        t += max(3.2, 11 - i * 0.9)
+        i += 1
+    out.append((74, "hero"))
+    return out
+
+
+S3_SPAWNS = s3_spawns()
+
+
+def product_img(kind):
+    return {"bottle_r": bottle_sprite(P["red"]), "bottle_b": bottle_sprite(P["blue"]),
+            "bottle_y": bottle_sprite(P["yellow"]), "hero": BOTTLE2, "cup": CUP, "box": BOX,
+            "bag": BAG}[kind]
+
+
+def s3_static():
+    im = Image.new("RGB", (CW, CH), C("#34324a"))
+    d = ImageDraw.Draw(im)
+    for y in range(20, 200, 30):
+        d.line([0, y, CW, y], fill=C("#3c3a54"))
+    rect(d, 0, 200, CW, CH, P["floor"])
+    d.line([0, 200, CW, 200], fill=P["wall3"])
+    # 호퍼
+    d.polygon([(8, 36), (54, 36), (38, 74), (24, 74)], fill=P["steel"])
+    d.polygon([(12, 38), (50, 38), (48, 44), (14, 44)], fill=P["white"])
+    rect(d, 24, 74, 38, 82, P["steel3"])
+    # 기계
+    rect(d, 6, 82, 60, 196, P["steel"])
+    rect(d, 6, 82, 60, 84, P["steel2"])
+    rect(d, 12, 92, 40, 116, P["steel3"])
+    rect(d, 14, 94, 38, 114, C("#1a2a2a"))
+    for x in range(14, 58, 8):
+        rect(d, x, 190, x + 4, 196, P["steel3"])
+    # 프레스 기둥
+    rect(d, 60, 96, 82, 100, P["steel3"])
+    # 컨베이어
+    rect(d, 60, 158, CW, 164, P["steel3"])
+    for x in range(70, CW, 30):
+        rect(d, x, 164, x + 3, 200, P["steel3"])
+    return im
+
+
+def render_s3():
+    base = s3_static()
+    r = np.random.default_rng(31)
+    falling = []
+    for f in range(S3_N):
+        im = base.copy()
+        d = ImageDraw.Draw(im)
+        # 호퍼로 떨어지는 알갱이
+        for _ in range(3):
+            falling.append([r.uniform(16, 46), -2, r.uniform(1.5, 3)])
+        for p in falling:
+            p[1] += p[2]
+        falling = [p for p in falling if p[1] < 40]
+        for p in falling:
+            d.point([(p[0], p[1])], fill=P["white"])
+        # 화면 데이터
+        rr = np.random.default_rng(f // 3)
+        for y in range(96, 114, 3):
+            w = int(rr.integers(4, 22))
+            d.line([16, y, 16 + w, y], fill=P["green"])
+        # 프레스: 생산 직전 꽝
+        last = max([s for s, _ in S3_SPAWNS if s <= f + 2] or [-99])
+        k = f - (last - 2)
+        press = 34 if 0 <= k < 3 else 22 + min(12, max(0, k - 3) * 2) if k >= 0 else 22
+        press = min(press, 34)
+        rect(d, 64, 100, 78, 100 + press, P["steel2"])
+        rect(d, 62, 100 + press, 80, 104 + press, P["steel"])
+        # 벨트
+        sh = int(f * S3_V) % 8
+        rect(d, 60, 156, CW, 158, P["belt"])
+        for x in range(60 - 8 + sh, CW, 8):
+            d.line([max(60, x), 157, max(60, x + 3), 157], fill=P["belt2"])
+        # 제품
+        for s, kind in S3_SPAWNS:
+            if f < s:
+                continue
+            img = product_img(kind)
+            age = f - s
+            x = 64 + age * S3_V
+            hop = -8 * math.sin(min(1, age / 6) * math.pi) if age < 6 else 0
+            paste(im, img, x, 156 - img.height + hop)
+            if kind == "hero" and age > 2:
+                sparkles(d, f, [(x - 3, 126), (x + 15, 132), (x + 10, 120)], s)
+        yield im
+
+
+# ================================================================ SCENE 4
+# 방: 창밖은 낮↔밤이 빠르게 반복, 플라스틱이 계속 쌓임
+S4_N = 105
+
+
+def s4_items():
+    r = np.random.default_rng(41)
+    kinds = ["box", "cup", "bottle_r", "bag", "box", "bottle_b", "cup", "box", "bag",
+             "bottle_y", "box", "cup", "bag", "box", "bottle_r", "cup", "box", "bag",
+             "bottle_b", "box", "cup", "bag", "box", "bottle_y", "box", "bag"]
+    items, piles = [], {}
+    slots = [(16, 150), (28, 150), (84, 150), (94, 150), (104, 200), (116, 200), (126, 200),
+             (8, 200), (20, 200), (96, 200), (110, 200)]
+    for i, kd in enumerate(kinds):
+        sx, sy = slots[i % len(slots)]
+        img = product_img(kd)
+        h = piles.get((sx, sy), 0)
+        x = sx + r.uniform(-3, 3) - img.width / 2
+        y = sy - h - img.height
+        piles[(sx, sy)] = h + img.height * 0.7
+        items.append((6 + i * 3.4, img, x, y))
+    return items
+
+
+S4_ITEMS = s4_items()
+
+
+def s4_sky(phase):
+    stops = [(0.0, P["day1"]), (0.2, P["day1"]), (0.33, C("#f0a060")), (0.5, C("#141c3c")),
+             (0.7, C("#141c3c")), (0.85, C("#c890b0")), (1.0, P["day1"])]
+    for (a, ca), (b, cb) in zip(stops, stops[1:]):
+        if a <= phase <= b:
+            return lerp(ca, cb, (phase - a) / (b - a or 1))
+    return P["day1"]
+
+
+def render_s4():
+    for f in range(S4_N):
+        phase = (f / S4_N * 2.2 + 0.05) % 1
+        night = 0.5 - 0.5 * math.cos(2 * math.pi * phase)
+        im = Image.new("RGB", (CW, CH), P["roomwall"])
+        d = ImageDraw.Draw(im)
+        for x in range(0, CW, 12):
+            d.line([x, 0, x, 200], fill=P["roomwall2"])
+        # 창
+        wx0, wy0, wx1, wy1 = 74, 28, 124, 84
+        rect(d, wx0 - 3, wy0 - 3, wx1 + 3, wy1 + 3, P["wood2"])
+        rect(d, wx0, wy0, wx1, wy1, s4_sky(phase))
+        ang = phase * 2 * math.pi
+        bx, by = 99 - 26 * math.cos(ang * 2 % (2 * math.pi) / 2), 84 - 46 * abs(math.sin(ang))
+        inside = wx0 + 4 < bx < wx1 - 4 and by < wy1 - 4
+        if phase < 0.42 and inside:
+            rect(d, bx - 4, by - 4, bx + 4, by + 4, P["fire1"])
+        elif 0.45 < phase < 0.95 and inside:
+            d.ellipse([bx - 4, by - 4, bx + 4, by + 4], fill=C("#f0f0d0"))
+            d.ellipse([bx - 2, by - 5, bx + 5, by + 2], fill=s4_sky(phase))
+        # 창밖 도시
+        for i, (x, h) in enumerate([(74, 14), (84, 22), (96, 10), (104, 26), (116, 16)]):
+            rect(d, x, wy1 - h, x + 10, wy1, lerp(C("#6a7a9a"), C("#1a1e30"), night))
+            if night > 0.5:
+                d.point([(x + 3, wy1 - h + 4), (x + 6, wy1 - h + 9)], fill=P["win"])
+        d.line([99, wy0, 99, wy1], fill=P["wood2"])
+        d.line([wx0, 56, wx1, 56], fill=P["wood2"])
+        # 바닥
+        rect(d, 0, 200, CW, CH, P["wood2"])
+        for y in range(204, CH, 8):
+            d.line([0, y, CW, y], fill=P["wood3"])
+        # 사람 (앉아 있음)
+        draw_person(im, 36, 124, s=2, f=f, rows=14, arms=[(40, 150), (62, 150)])
+        # 테이블
+        rect(d, 4, 150, 112, 155, P["wood"])
+        rect(d, 4, 155, 112, 157, P["wood3"])
+        rect(d, 10, 157, 13, 200, P["wood3"])
+        rect(d, 103, 157, 106, 200, P["wood3"])
+        # 우리 병
+        paste(im, BOTTLE2, 58, 124)
+        # 쌓이는 플라스틱
+        for t0, img, x, y in S4_ITEMS:
+            if f >= t0:
+                age = f - t0
+                s = min(1.0, 0.4 + age / 4)
+                w, h = max(1, int(img.width * s)), max(1, int(img.height * s))
+                paste(im, img.resize((w, h), Image.NEAREST), x + (img.width - w) / 2, y + img.height - h)
+        arr = np.asarray(im, np.float32).copy()
+        tint(arr, C("#0a1030"), 0.42 * night)
+        if night > 0.55:
+            glow(arr, 30, 20, 120, C("#ffd27a"), 0.5 * (night - 0.5) * 2, mix=0.4)
+        im = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+        d = ImageDraw.Draw(im)
+        d.line([30, 0, 30, 14], fill=P["steel3"])
+        rect(d, 26, 14, 34, 18, P["win"] if night > 0.55 else P["steel"])
+        yield im
+
+
+# ================================================================ SCENE 5
+# 부엌: 병을 헹궈서 ♻ 분리수거함에 쏙. 반짝, 하트.
+S5_N = 105
+S5_TAP_OFF, S5_THROW, S5_LAND = 42, 50, 68
+BIN_X, BIN_Y = 102, 205
+
+
+def draw_bin(im, x, y, bounce=0, big=True):
+    d = ImageDraw.Draw(im)
+    y = y - bounce
+    rect(d, x, y - 30, x + 24, y, P["green2"])
+    rect(d, x - 2, y - 34, x + 26, y - 29, P["green"])
+    d.line([x + 2, y - 26, x + 2, y - 2], fill=P["green"])
+    icon = recycle_icon(17, P["white"])
+    paste(im, icon, x + 12 - icon.width / 2, y - 16 - icon.height / 2)
+
+
+def render_s5():
+    r = np.random.default_rng(51)
+    drops = []
+    for f in range(S5_N):
+        im = Image.new("RGB", (CW, CH), P["tile"])
+        d = ImageDraw.Draw(im)
+        for y in range(0, 178, 10):
+            d.line([0, y, CW, y], fill=P["tile2"])
+        for x in range(0, CW, 10):
+            d.line([x, 0, x, 178], fill=P["tile2"])
+        # 창 + 화분
+        rect(d, 54, 40, 112, 92, P["wood2"])
+        rect(d, 57, 43, 109, 89, P["day1"])
+        d.ellipse([62, 70, 90, 96], fill=P["cloud"])
+        rect(d, 52, 92, 114, 96, P["wood"])
+        rect(d, 92, 82, 102, 92, P["red"])
+        d.ellipse([88, 70, 106, 84], fill=P["leaf"])
+        # 바닥
+        rect(d, 0, BIN_Y, CW, CH, P["wood2"])
+        for y in range(BIN_Y + 4, CH, 8):
+            d.line([0, y, CW, y], fill=P["wood3"])
+        # 싱크대
+        rect(d, 40, 178, 98, BIN_Y, C("#d8dce4"))
+        rect(d, 40, 176, 98, 179, P["steel2"])
+        rect(d, 52, 176, 82, 179, P["steel3"])
+        d.line([69, 182, 69, BIN_Y - 3], fill=P["steel2"])
+        # 수도꼭지
+        rect(d, 86, 150, 89, 177, P["steel2"])
+        rect(d, 66, 148, 89, 151, P["steel2"])
+        rect(d, 66, 151, 68, 154, P["steel"])
+        # 물
+        if f < S5_TAP_OFF:
+            for _ in range(3):
+                drops.append([67 + r.uniform(-1, 1), 155, r.uniform(-0.2, 0.2), 2.5])
+        for p in drops:
+            p[0] += p[2]
+            p[1] += p[3]
+            p[3] += 0.2
+            if 158 < p[1] < 162 and f < S5_THROW and abs(p[2]) < 0.5 and r.random() < 0.3:
+                p[2] = r.uniform(-1.6, 1.6)
+                p[3] = -r.uniform(0.5, 1.5)
+        drops = [p for p in drops if p[1] < 177]
+        # 병 위치
+        if f < S5_THROW:
+            bx, by = 61 + math.sin(f * 0.6) * 1.0, 156
+            ang = 0
+            hand = (bx + 2, by + 14)
+        elif f < S5_LAND:
+            t = (f - S5_THROW) / (S5_LAND - S5_THROW)
+            bx = 61 + (BIN_X + 6 - 61) * t
+            by = 156 - 40 * math.sin(t * math.pi) + (BIN_Y - 46 - 156) * t
+            ang = -360 * t
+            hand = (48 + 8 * (1 - t), 150 - 10 * (1 - t))
+        else:
+            bx = None
+            hand = (40, 170)
+        draw_person(im, 6, 151, s=3, f=f, arms=[(12, 188), hand])
+        for p in drops:
+            rect(d, p[0], p[1], p[0], p[1] + 1, P["water"] if int(p[1]) % 3 else P["white"])
+        bounce = 2 if S5_LAND <= f < S5_LAND + 4 else 0
+        if bx is not None and f < S5_LAND:
+            img = BOTTLE2.rotate(ang, resample=Image.NEAREST, expand=True)
+            paste(im, img, bx + 6 - img.width / 2, by + 13 - img.height / 2)
+        draw_bin(im, BIN_X, BIN_Y, bounce)
+        if f >= S5_LAND:
+            sparkles(d, f, [(BIN_X - 4, BIN_Y - 40), (BIN_X + 28, BIN_Y - 36),
+                            (BIN_X + 12, BIN_Y - 48), (BIN_X + 30, BIN_Y - 20)], S5_LAND)
+            t = (f - S5_LAND) / 34
+            if t < 1:
+                hy = 140 - 18 * ease(t)
+                if t < 0.8 or f % 2:
+                    paste(im, HEART.resize((14, 12), Image.NEAREST), 18, hy)
+        yield im
+
+
+# ================================================================ SCENE 6
+# 초록 수거차가 반짝이는 ♻ 시설로 들어감 (굴뚝은 아직 화면 밖)
+S6_N = 105
+S6_SHUT = 86
+
+
+def draw_truck(im, x, y, f):
+    d = ImageDraw.Draw(im)
+    rect(d, x, y, x + 34, y + 20, P["green"])
+    rect(d, x, y, x + 34, y + 2, C("#7af0a8"))
+    rect(d, x, y + 16, x + 34, y + 18, P["green2"])
+    icon = recycle_icon(15, P["white"])
+    paste(im, icon, x + 17 - icon.width / 2, y + 8 - icon.height / 2)
+    rect(d, x + 35, y + 4, x + 48, y + 20, P["green2"])
+    rect(d, x + 38, y + 7, x + 46, y + 12, P["bottle2"])
+    rect(d, x + 47, y + 16, x + 50, y + 20, P["steel2"])
+    rect(d, x + 48, y + 13, x + 49, y + 14, P["fire1"])
+    for wx in (x + 8, x + 26, x + 42):
+        d.ellipse([wx - 4, y + 18, wx + 4, y + 26], fill=P["shoe"])
+        a = f * 0.5
+        d.point([(wx + 2 * math.cos(a), y + 22 + 2 * math.sin(a))], fill=P["steel2"])
+
+
+def render_s6():
+    sky = Image.fromarray(vgrad(170, CW, [P["day1"], P["day1"], P["day2"]], 2).astype(np.uint8))
+    for f in range(S6_N):
+        im = Image.new("RGB", (CW, CH), C("#5a5a66"))
+        im.paste(sky, (0, 0))
+        d = ImageDraw.Draw(im)
+        for cx0, cy, w in ((10, 30, 26), (70, 18, 20), (110, 46, 18)):
+            cx = (cx0 + f * 0.15) % (CW + 40) - 20
+            d.ellipse([cx, cy, cx + w, cy + 8], fill=P["cloud"])
+            d.ellipse([cx + w * 0.25, cy - 5, cx + w * 0.75, cy + 6], fill=P["cloud"])
+        # 나무, 꽃
+        for tx in (8, 30, 52):
+            rect(d, tx + 5, 150, tx + 7, 170, P["wood2"])
+            d.ellipse([tx, 132, tx + 13, 154], fill=P["leaf"])
+            d.ellipse([tx + 2, 134, tx + 8, 142], fill=C("#5ab86a"))
+        rect(d, 0, 170, CW, 172, P["leaf2"])
+        rect(d, 0, 172, CW, CH, C("#4a4a56"))
+        for x in range((-f * 2) % 16 - 16, CW, 16):
+            pass
+        for x in range(0, CW, 16):
+            rect(d, x, 205, x + 8, 206, C("#9a9aa8"))
+        # 수거차
+        tx = -52 + f * 1.75
+        draw_truck(im, tx, 146, f)
+        # 시설 (트럭 위에 그려서 안으로 들어가는 것처럼)
+        fx = 84
+        rect(d, fx, 64, CW, 172, P["facade"])
+        rect(d, fx, 64, CW, 68, P["facade2"])
+        for wy in (120,):
+            for wx in range(fx + 30, CW, 14):
+                rect(d, wx, wy, wx + 8, wy + 10, C("#6a8ab0"))
+        # 입구 (왼쪽 벽면)
+        rect(d, fx, 136, fx + 4, 172, C("#2a2e40"))
+        shut = ease((f - S6_SHUT) / 12)
+        if shut > 0:
+            rect(d, fx, 136, fx + 4, 136 + 36 * shut, P["steel2"])
+        rect(d, fx - 4, 132, fx + 8, 136, P["green2"])
+        # 간판
+        rect(d, fx + 6, 76, fx + 46, 112, P["green3"])
+        rect(d, fx + 6, 76, fx + 46, 77, P["green"])
+        icon = recycle_icon(30, P["green"])
+        paste(im, icon, fx + 26 - icon.width / 2, 94 - icon.height / 2)
+        rect(d, fx + 12, 112, fx + 14, 120, P["steel3"])
+        rect(d, fx + 38, 112, fx + 40, 120, P["steel3"])
+        # 꽃
+        for x in range(fx + 8, CW, 6):
+            d.point([(x, 169)], fill=[P["heart"], P["fire1"], P["white"]][x % 3])
+            d.point([(x, 170)], fill=P["leaf"])
+        arr = np.asarray(im, np.float32).copy()
+        glow(arr, fx + 26, 94, 34, P["green"], 0.5 + 0.1 * math.sin(f * 0.3), mix=0.4)
+        im = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+        d = ImageDraw.Draw(im)
+        sparkles(d, f, [(fx + 4, 78), (fx + 48, 84), (fx + 30, 72)])
+        yield im
+
+
 # ================================================================ AUDIO
 SR = 44100
 
@@ -787,23 +1526,6 @@ def audio_s7():
     n = int(SR * S7_N / FPS)
     L = np.zeros(n)
     tD = S7_D / FPS
-    # 경쾌한 칩튠 (불 속으로 떨어지는 순간 끊김)
-    beat = 60 / 150 / 2
-    mel = [72, 76, 79, 76, 77, 81, 79, 76, 74, 77, 81, 77, 76, 79, 84, 79,
-           72, 76, 79, 76, 77, 81, 79, 76, 74, 77, 79, 83, 84, 84, 84, 84]
-    bass = [48, 48, 53, 53, 50, 50, 55, 55]
-    hz = lambda m: 440 * 2 ** ((m - 69) / 12)
-    music = np.zeros(n)
-    for i, m in enumerate(mel):
-        place(music, tone(hz(m), beat * 0.95, duty=0.25, vol=0.16), i * beat)
-    for i in range(len(mel) // 2):
-        place(music, tone(hz(bass[i % len(bass)]), beat * 1.9, kind="tri", vol=0.32), i * 2 * beat)
-    for i in range(len(mel)):
-        if i % 2 == 0:
-            c = lowpass(noise(1500, i), 6000, hp=2000) * np.exp(-np.arange(1500) / 200) * 0.18
-            place(music, c, i * beat)
-    music[int(tD * SR):] = 0
-    L += music * 0.55
     # 벨트 소리
     for t in np.arange(0, tD, 0.2):
         place(L, lowpass(noise(900, int(t * 100)), 1500) * np.exp(-np.arange(900) / 150) * 0.25, t)
@@ -886,8 +1608,170 @@ def audio_s10():
     return np.stack([x, x], 1)
 
 
+def blip(f0, f1, dur, vol=0.3, kind="sin"):
+    n = int(SR * dur)
+    fr = np.linspace(f0, f1, n)
+    ph = 2 * np.pi * np.cumsum(fr) / SR
+    w = np.sin(ph) if kind == "sin" else np.sign(np.sin(ph))
+    return w * np.exp(-np.arange(n) / (n / 4)) * vol
+
+
+def thump(seed, dur=0.25, vol=0.5, cut=300):
+    n = int(SR * dur)
+    return lowpass(noise(n, seed), cut) * 3 * np.exp(-np.arange(n) / (n / 6)) * vol
+
+
+def drip(vol=0.5):
+    L = 3500
+    fr = np.linspace(1500, 480, L)
+    return np.sin(2 * np.pi * np.cumsum(fr) / SR) * np.exp(-np.arange(L) / 600) * vol
+
+
+def mono(x):
+    return np.stack([x, x], 1)
+
+
+def audio_s0():
+    n = int(SR * S0_N / FPS)
+    x = np.zeros(n)
+    th = S0_HIT / FPS
+    for k, g in enumerate((1.0, 0.35, 0.15, 0.06)):
+        place(x, drip() * g, th + k * 0.13)
+    t = np.arange(n) / SR
+    rumble = lowpass(noise(n, 1), 120) * 3 * np.clip((t - th - 0.2) / 1.0, 0, 1) * 0.35
+    return mono(x + rumble)
+
+
+def audio_s1():
+    n = int(SR * S1_N / FPS)
+    t = np.arange(n) / SR
+    cam = np.clip((t - 16 / FPS) / (62 / FPS), 0, 1)
+    rumble = lowpass(noise(n, 11), 120) * 3 * 0.35 * (1 - cam)
+    wind = lowpass(noise(n, 12), 500, hp=120) * 2.2 * cam * 0.4
+    x = rumble + wind
+    r = np.random.default_rng(13)
+    for tt in np.arange(0.1, 2.4, 0.13):  # 석유 꿀렁
+        place(x, blip(r.uniform(140, 220), r.uniform(260, 380), 0.08, 0.18) * (1 - min(1, tt / 2.6)),
+              tt + r.uniform(0, 0.05))
+    for k in range(5):  # 펌프잭 끼익
+        tt = (11.25 + 22.5 * k) / FPS
+        sq = blip(820, 1050, 0.22, 0.07, "sq") + lowpass(noise(int(SR * 0.22), 14 + k), 3000) * 0.05
+        place(x, lowpass(sq, 2500) * min(1, tt / 1.5), tt)
+    return mono(x)
+
+
+def audio_s2():
+    n = int(SR * S2_N / FPS)
+    t = np.arange(n) / SR
+    hum = (np.sign(np.sin(2 * np.pi * 50 * t)) * 0.03 + lowpass(noise(n, 21), 250) * 0.5)
+    pour = lowpass(noise(n, 22), 9000, hp=2500) * 0.12 * np.clip((t - 0.5) / 0.3, 0, 1)
+    return mono(hum + pour)
+
+
+def audio_s3():
+    n = int(SR * S3_N / FPS)
+    x = lowpass(noise(n, 31), 250) * 0.3
+    for i, (s, kind) in enumerate(S3_SPAWNS):
+        tt = s / FPS
+        place(x, thump(300 + i, 0.15, 0.35, 220), tt - 2 / FPS)
+        if kind == "hero":
+            place(x, blip(900, 1800, 0.06, 0.3), tt)
+            place(x, tone(2093, 0.25, "sin", vol=0.18), tt + 0.12)
+            place(x, tone(2637, 0.4, "sin", vol=0.18), tt + 0.22)
+        else:
+            place(x, blip(600, 1200 + (i % 4) * 150, 0.05, 0.28), tt)
+    return mono(x)
+
+
+def audio_s4():
+    n = int(SR * S4_N / FPS)
+    x = np.zeros(n)
+    for i, (t0, *_r) in enumerate(S4_ITEMS):
+        c = lowpass(noise(int(SR * 0.09), 400 + i), 7000, hp=1800)
+        c *= np.exp(-np.arange(len(c)) / (len(c) / 5)) * 0.35
+        place(x, c, t0 / FPS)
+    return mono(x)
+
+
+def audio_s5():
+    n = int(SR * S5_N / FPS)
+    t = np.arange(n) / SR
+    water = lowpass(noise(n, 51), 3500, hp=500) * 0.35 * np.clip((S5_TAP_OFF / FPS - t) / 0.08, 0, 1)
+    x = water
+    sw = lowpass(noise(int(SR * 0.5), 52), 2500, hp=600) * np.sin(np.linspace(0, np.pi, int(SR * 0.5))) * 0.25
+    place(x, sw, S5_THROW / FPS)
+    tl = S5_LAND / FPS
+    place(x, thump(53, 0.2, 0.6, 400), tl)
+    place(x, blip(500, 380, 0.08, 0.25, "sq"), tl)
+    for k, m in enumerate((84, 88, 91, 96)):
+        place(x, tone(440 * 2 ** ((m - 69) / 12), 0.35, "sin", vol=0.14), tl + 0.1 + k * 0.07)
+    return mono(x)
+
+
+def audio_s6():
+    n = int(SR * S6_N / FPS)
+    t = np.arange(n) / SR
+    tx = -52 + t * FPS * 1.75 + 25
+    vis = np.clip((84 - tx) / 20, 0, 1) * np.clip((tx + 20) / 30, 0, 1)
+    eng = (lowpass(noise(n, 61), 160) * 2.5 + np.sin(2 * np.pi * 46 * t) * 0.25) * (0.25 + 0.75 * vis) * 0.5
+    pan = np.clip(tx / CW, 0, 1)
+    birds = np.zeros(n)
+    for k, tt in enumerate((0.4, 0.55, 1.9, 2.05)):
+        place(birds, blip(2600, 3400, 0.07, 0.06), tt)
+    shut = np.zeros(n)
+    st = S6_SHUT / FPS
+    rat = lowpass(noise(int(SR * 0.4), 62), 3000, hp=300) * 0.15 * (np.sin(np.arange(int(SR * 0.4)) / SR * 2 * np.pi * 25) > 0)
+    place(shut, rat, st)
+    place(shut, thump(63, 0.2, 0.4, 300), st + 0.4)
+    L = eng * (1.2 - 0.6 * pan) + birds + shut
+    R = eng * (0.6 + 0.6 * pan) + birds + shut
+    return np.stack([L, R], 1)
+
+
+MUSIC_VOL = 0.5
+
+
+def music_track(n, t_start, t_mel, t_arp, t_cut):
+    """공장 장면부터 소각로 직전까지 하나로 이어지는 칩튠. t_cut에서 뚝 끊김."""
+    x = np.zeros(n)
+    e = 60 / 150 / 2               # 8분음표
+    hz = lambda m: 440 * 2 ** ((m - 69) / 12)
+    chords = [(48, [60, 64, 67]), (45, [57, 60, 64]), (41, [57, 60, 65]), (43, [59, 62, 67])]
+    mel = [72, -1, 76, 79, 76, -1, 72, 74,
+           76, -1, 72, 69, 72, -1, 76, -1,
+           77, -1, 81, 77, 76, -1, 74, 72,
+           74, -1, 79, -1, 83, 81, 79, -1]
+    i = 0
+    while True:
+        t = t_start + i * e
+        if t >= t_cut:
+            break
+        bar = (i // 8) % 4
+        root, tri = chords[bar]
+        if i % 4 == 0:
+            place(x, tone(hz(root), e * 1.8, "tri", vol=0.34), t)
+        if i % 8 in (0, 4):
+            place(x, blip(120, 45, 0.12, 0.45), t)
+        hat = lowpass(noise(1400, i), 9000, hp=3500) * np.exp(-np.arange(1400) / 180)
+        place(x, hat * (0.16 if i % 2 else 0.09), t)
+        if t >= t_mel:
+            m = mel[i % 32]
+            if m > 0:
+                place(x, tone(hz(m), e * 0.95, duty=0.25, vol=0.15), t)
+        if t >= t_arp:
+            for k in range(2):
+                note = tri[(i * 2 + k) % 3] + 12
+                place(x, tone(hz(note), e * 0.45, duty=0.125, vol=0.055), t + k * e / 2)
+        i += 1
+    x[int(t_cut * SR):] = 0
+    return x * MUSIC_VOL
+
+
 def write_wav(path, st):
-    st = st / max(1e-9, np.abs(st).max()) * 0.89
+    # 전체 평균 음량을 맞춘 뒤 부드럽게 리미팅 (큰 소리 하나 때문에 전체가 작아지지 않게)
+    rms = np.sqrt(np.mean(st ** 2))
+    st = st / max(1e-9, rms) * 10 ** (-17 / 20)
+    st = np.tanh(st * 1.15) / 1.15
     pcm = (st * 32767).astype("<i2")
     with wave.open(path, "wb") as w:
         w.setnchannels(2)
@@ -897,24 +1781,55 @@ def write_wav(path, st):
 
 
 # ================================================================ MAIN
-def frames():
-    for im in render_s7():
-        yield im
-    for im, _ in render_s8():
-        yield im
-    for im in render_s9():
-        yield im.resize((OW, OH), Image.NEAREST)
-    for im in render_s10():
-        yield im.resize((OW, OH), Image.NEAREST)
+def up8(im):
+    return im.resize((OW, OH), Image.NEAREST)
+
+
+SCENES = [  # (이름, 프레임 수, 렌더러, 소리)
+    ("0 석유 방울", S0_N, lambda: map(up8, render_s0()), audio_s0),
+    ("1 유전/펌프잭", S1_N, lambda: map(up8, render_s1()), audio_s1),
+    ("2 정유공장", S2_N, lambda: map(up8, render_s2()), audio_s2),
+    ("3 성형공장", S3_N, lambda: map(up8, render_s3()), audio_s3),
+    ("4 방", S4_N, lambda: map(up8, render_s4()), audio_s4),
+    ("5 분리수거", S5_N, lambda: map(up8, render_s5()), audio_s5),
+    ("6 수거차", S6_N, lambda: map(up8, render_s6()), audio_s6),
+    ("7 소각로", S7_N, render_s7, audio_s7),
+    ("8 굴뚝", S8_N, lambda: (im for im, _ in render_s8()), audio_s8),
+    ("9 분할", S9_N, lambda: map(up8, render_s9()), audio_s9),
+    ("10 검은 방울", S10_N, lambda: map(up8, render_s10()), audio_s10),
+]
+
+
+def scene_start(name_prefix):
+    t = 0
+    for name, n, _, _ in SCENES:
+        if name.startswith(name_prefix + " "):
+            return t / FPS
+        t += n
+    raise KeyError(name_prefix)
+
+
+def frames(only=None):
+    for name, n, rend, _ in SCENES:
+        if only is None or name.split()[0] in only:
+            yield from rend()
 
 
 def total_frames():
-    return S7_N + S8_N + S9_N + S10_N
+    return sum(n for _, n, _, _ in SCENES)
 
 
-def contact_sheet(path, every=12, cols=8):
+def build_audio():
+    st = np.concatenate([aud()[: int(SR * n / FPS)] for _, n, _, aud in SCENES])
+    music = music_track(len(st), scene_start("2"), scene_start("4"), scene_start("5"),
+                        scene_start("7") + S7_D / FPS)
+    st += music[:, None]
+    return st
+
+
+def contact_sheet(path, every=12, cols=8, only=None):
     thumbs = [im.resize((135, 240), Image.NEAREST)
-              for i, im in enumerate(frames()) if i % every == 0]
+              for i, im in enumerate(frames(only)) if i % every == 0]
     rows = math.ceil(len(thumbs) / cols)
     sheet = Image.new("RGB", (cols * 135, rows * 240), (0, 0, 0))
     for i, t in enumerate(thumbs):
@@ -925,11 +1840,12 @@ def contact_sheet(path, every=12, cols=8):
 def main():
     os.makedirs(OUT, exist_ok=True)
     if "--sheet" in sys.argv:
-        contact_sheet(os.path.join(OUT, "sheet.png"))
+        only = sys.argv[sys.argv.index("--sheet") + 1:] or None
+        contact_sheet(os.path.join(OUT, "sheet.png"), only=only)
         return
-    wav = os.path.join(OUT, "twist_audio.wav")
-    write_wav(wav, np.concatenate([audio_s7(), audio_s8(), audio_s9(), audio_s10()]))
-    mp4 = os.path.join(OUT, "twist_prototype.mp4")
+    wav = os.path.join(OUT, "audio.wav")
+    write_wav(wav, build_audio())
+    mp4 = os.path.join(OUT, "recycle_mark.mp4")
     cmd = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{OW}x{OH}", "-r", str(FPS), "-i", "-", "-i", wav,
            "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
@@ -938,11 +1854,11 @@ def main():
     n = total_frames()
     for i, im in enumerate(frames()):
         p.stdin.write(im.tobytes())
-        if i % 60 == 0:
+        if i % 150 == 0:
             print(f"frame {i}/{n}", flush=True)
     p.stdin.close()
     p.wait()
-    print("wrote", mp4)
+    print("wrote", mp4, f"({n / FPS:.1f}s)")
 
 
 if __name__ == "__main__":
